@@ -592,8 +592,10 @@ class Draw:
     def is_new(self, doc):
         return any(doc is created for created in self.created)
 
-    def save_attached(self, doc, destination_path=None, overwrite=False):
+    def save_attached(self, doc, destination_path=None, overwrite=False, cdr_version=None):
         if destination_path is None:
+            if cdr_version is not None:
+                raise Fault("INVALID", "Supply destination_path when saving with a specific cdr_version.")
             full = str(doc.FullFileName)
             if not full:
                 raise Fault("INVALID", "Document has not been saved yet; supply destination_path ending in .cdr.")
@@ -608,8 +610,19 @@ class Draw:
         dest.parent.mkdir(parents=True, exist_ok=True)
         opts = self.cdr_options()
         opts.Overwrite = bool(overwrite)
+        if cdr_version is not None:
+            max_v = int(self.app.VersionMajor)
+            if int(cdr_version) > max_v:
+                raise Fault("INVALID", f"CorelDRAW v{max_v} cannot save to newer format v{cdr_version}.")
+            opts.Version = int(cdr_version)
         doc.SaveAs(str(dest), opts)
-        return {"path": str(dest), "saved": True, "in_place": False, "bytes": dest.stat().st_size if dest.exists() else 0}
+        return {
+            "path": str(dest),
+            "saved": True,
+            "in_place": False,
+            "cdr_version": cdr_version,
+            "bytes": dest.stat().st_size if dest.exists() else 0,
+        }
 
     def save_native(self, doc, path):
         # SaveAsCopy can assign a filename to a new CreateDocument sheet.

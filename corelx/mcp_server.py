@@ -20,8 +20,15 @@ async def serve(w):
     @server.call_tool(validate_input=False)
     async def call_tool(name, arguments):
         result = await asyncio.to_thread(w.call, name, {} if arguments is None else arguments)
-        return types.CallToolResult(isError=not result["ok"], structuredContent=result,
-                                    content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))])
+        content = []
+        if result.get("ok") and isinstance(result.get("data"), dict) and "_inline_image_base64" in result["data"]:
+            data = dict(result["data"])
+            b64 = data.pop("_inline_image_base64")
+            mime = data.get("mime_type", "image/png")
+            result = {**result, "data": data}
+            content.append(types.ImageContent(type="image", data=b64, mimeType=mime))
+        content.append(types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False)))
+        return types.CallToolResult(isError=not result["ok"], structuredContent=result, content=content)
 
     async with stdio_server() as (reader, writer):
         await server.run(reader, writer, server.create_initialization_options())

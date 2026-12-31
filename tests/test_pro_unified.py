@@ -14,10 +14,10 @@ from corelx.service import Service
 
 class ProOpsTests(unittest.TestCase):
     def test_catalog_counts_and_read_write_split(self):
-        self.assertEqual(len(MODELS), 128)
-        self.assertEqual(len(READ), 20)
-        self.assertEqual(len(MODELS) - len(READ), 108)
-        self.assertEqual(len(catalog()), 128)
+        self.assertEqual(len(MODELS), 160)
+        self.assertEqual(len(READ), 25)
+        self.assertEqual(len(MODELS) - len(READ), 135)
+        self.assertEqual(len(catalog()), 160)
         for name in ("compare_images", "design_guide"):
             self.assertIn(name, READ)
         for name in ("attach_active_document", "attach_open_document", "detach_document", "save_attached_document"):

@@ -102,7 +102,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertFalse(args.activate)
         self.assertFalse(args.discard_tests)
         self.assertIsNone(args.cdr_file)
-        self.assertEqual(len(catalog()), 128)
+        self.assertEqual(len(catalog()), 160)
 
     def test_glama_json_structure(self):
         glama_path = ROOT / "glama.json"

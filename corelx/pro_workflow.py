@@ -1,0 +1,237 @@
+"""CorelX-Pro Group C: QR/Barcode, Excel/CSV table reading & data merge, semantic page diff, and multi-tool run_batch."""
+import csv
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from .draw import bounds, items
+from .model import Fault
+from . import pro_edit
+
+
+_PAGE_SNAPSHOTS = {}
+
+
+def read_table_data(a):
+    """Read CSV/TSV/XLSX table locally (no CorelDRAW COM required)."""
+    src = Path(a.path)
+    if not src.is_file():
+        raise Fault("NOT_FOUND", f"Table file not found: {src}")
+    ext = src.suffix.lower()
+    rows = []
+    if ext in (".csv", ".tsv"):
+        delim = "\t" if ext == ".tsv" else ","
+        with src.open("r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f, delimiter=delim)
+            rows = [list(r) for r in reader]
+    elif ext in (".xlsx", ".xlsm"):
+        import openpyxl
+        wb = openpyxl.load_workbook(src, read_only=True, data_only=True)
+        try:
+            if isinstance(a.sheet, int):
+                ws = wb.worksheets[a.sheet]
+            else:
+                ws = wb[a.sheet]
+            for r in ws.iter_rows(values_only=True):
+                rows.append(["" if v is None else str(v) for v in r])
+        finally:
+            wb.close()
+    else:
+        raise Fault("INVALID", f"Unsupported table format '{ext}'. Use .csv, .tsv, or .xlsx.")
+
+    if not rows:
+        return {"headers": [], "total_rows": 0, "rows": []}
+    if a.has_header:
+        headers = [str(h).strip() for h in rows[0]]
+        data_rows = rows[1:]
+        records = [
+            {headers[i] if i < len(headers) else f"col_{i+1}": (r[i] if i < len(r) else "") for i in range(max(len(headers), len(r)))}
+            for r in data_rows
+        ]
+    else:
+        headers = [f"col_{i+1}" for i in range(len(rows[0]))]
+        records = [{headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers))} for r in rows]
+
+    sliced = records[a.offset:a.offset + a.limit]
+    return {"path": str(src), "headers": headers, "total_rows": len(records), "offset": a.offset, "rows": sliced}
+
+
+def _snapshot_page_semantic(doc):
+    page = doc.ActivePage
+    out = {}
+    for sh in items(page.Shapes):
+        sid = int(sh.StaticID)
+        stype = int(sh.Type)
+        info = {
+            "shape_id": sid,
+            "type": stype,
+            "name": str(sh.Name or ""),
+            "layer": str(sh.Layer.Name),
+            "bounds_mm": [round(v, 2) for v in bounds(page, sh)],
+        }
+        if stype == 6:
+            try:
+                info["text"] = str(sh.Text.Story.Text)
+            except Exception:
+                info["text"] = ""
+        out[sid] = info
+    return out
+
+
+def diff_page(doc, doc_id, a):
+    cur = _snapshot_page_semantic(doc)
+    key = (doc_id, int(doc.ActivePage.Index))
+    if a.action == "snapshot" or key not in _PAGE_SNAPSHOTS:
+        _PAGE_SNAPSHOTS[key] = cur
+        return {"action": "snapshot", "page": key[1], "shape_count": len(cur), "baseline_saved": True}
+    prev = _PAGE_SNAPSHOTS[key]
+    added = [cur[k] for k in sorted(cur.keys() - prev.keys())]
+    removed = [prev[k] for k in sorted(prev.keys() - cur.keys())]
+    moved_or_resized = []
+    text_changed = []
+    for k in sorted(cur.keys() & prev.keys()):
+        if cur[k]["bounds_mm"] != prev[k]["bounds_mm"]:
+            moved_or_resized.append({"shape_id": k, "before": prev[k]["bounds_mm"], "after": cur[k]["bounds_mm"]})
+        if cur[k].get("text") != prev[k].get("text"):
+            text_changed.append({"shape_id": k, "before": prev[k].get("text"), "after": cur[k].get("text")})
+    if a.update_baseline:
+        _PAGE_SNAPSHOTS[key] = cur
+    return {
+        "action": "diff",
+        "page": key[1],
+        "added": added,
+        "removed": removed,
+        "moved_or_resized": moved_or_resized,
+        "text_changed": text_changed,
+    }
+
+
+def generate_qrcode(app, doc, store_root, a):
+    import segno
+
+    qr = segno.make(a.data, error=a.error_level)
+    with TemporaryDirectory(dir=store_root) as tmp:
+        svg_path = Path(tmp) / "qrcode.svg"
+        qr.save(str(svg_path), kind="svg", scale=4, border=a.border, dark=a.dark_color, light=a.light_color)
+        res = pro_edit.import_local_file(
+            app, doc, str(svg_path),
+            x_mm=a.x_mm, y_mm=a.y_mm, width_mm=a.size_mm, height_mm=a.size_mm,
+        )
+    return {"kind": "qrcode", "data": a.data, "error_level": a.error_level, "size_mm": a.size_mm, **res}
+
+
+def generate_barcode(app, doc, store_root, a):
+    import barcode
+    from barcode.writer import SVGWriter
+
+    try:
+        cls = barcode.get_barcode_class(a.barcode_type.lower())
+    except Exception as exc:
+        raise Fault("INVALID", f"Unsupported barcode_type '{a.barcode_type}': {exc}") from None
+
+    with TemporaryDirectory(dir=store_root) as tmp:
+        bc = cls(a.data, writer=SVGWriter())
+        saved = Path(bc.save(str(Path(tmp) / "barcode"), options={"write_text": bool(a.show_text)}))
+        res = pro_edit.import_local_file(
+            app, doc, str(saved),
+            x_mm=a.x_mm, y_mm=a.y_mm, width_mm=a.width_mm, height_mm=a.height_mm,
+        )
+    return {"kind": "barcode", "barcode_type": a.barcode_type, "data": a.data, **res}
+
+
+def batch_merge_data(app, store_root, a):
+    tpl = Path(a.template_path)
+    if not tpl.is_file():
+        raise Fault("NOT_FOUND", f"Template CDR not found: {tpl}")
+    from types import SimpleNamespace
+    table = read_table_data(SimpleNamespace(path=a.data_path, sheet=a.sheet, has_header=True, offset=0, limit=500))
+    rows = table["rows"]
+    if not rows:
+        raise Fault("INVALID", "No data rows found for batch merge.")
+
+    out_dir = Path(a.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fmt = a.export_format.lower().lstrip(".")
+    produced = []
+    for idx, row in enumerate(rows, 1):
+        ctx = {**row, "_index": str(idx)}
+        try:
+            stem = a.naming_pattern.format(**ctx)
+        except KeyError:
+            stem = f"merge_{idx:03d}"
+        stem = re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or f"merge_{idx:03d}"
+        out_path = out_dir / f"{stem}.{fmt}"
+        doc = app.OpenDocument(str(tpl))
+        try:
+            for k, v in row.items():
+                placeholder = f"{{{{{k}}}}}"
+                sub_a = SimpleNamespace(find=placeholder, replacement=str(v), all_pages=True, case_sensitive=True)
+                pro_edit.replace_text(doc, sub_a)
+            if fmt == "cdr":
+                opts = app.CreateStructSaveAsOptions()
+                opts.Filter = pro_edit.EXPORT_FILTERS["cdr"]
+                opts.Overwrite = bool(a.overwrite)
+                opts.EmbedICCProfile = True
+                doc.SaveAs(str(out_path), opts)
+                produced.append({"row": idx, "path": str(out_path), "bytes": out_path.stat().st_size})
+            else:
+                exp_a = SimpleNamespace(
+                    path=str(out_path), format=fmt, scope="page", dpi=a.dpi,
+                    transparent=False, color_mode="rgb", overwrite=a.overwrite, cdr_version=None,
+                )
+                produced.append({"row": idx, **pro_edit.export_file(app, doc, exp_a)})
+        finally:
+            doc.Dirty = False
+            doc.Close()
+    return {"template": str(tpl), "output_dir": str(out_dir), "count": len(produced), "files": produced}
+
+
+_REF_RE = re.compile(r"^\$(prev|\d+)\.([A-Za-z0-9_]+)$")
+
+
+def resolve_batch_refs(value, results):
+    if isinstance(value, str):
+        m = _REF_RE.fullmatch(value)
+        if m:
+            who, key = m.group(1), m.group(2)
+            idx = len(results) - 1 if who == "prev" else int(who)
+            if idx < 0 or idx >= len(results):
+                raise Fault("INVALID", f"Batch reference '{value}' points out of range.")
+            target = results[idx]
+            if not isinstance(target, dict) or key not in target:
+                raise Fault("INVALID", f"Batch reference '{value}' key '{key}' missing.")
+            return target[key]
+        return value
+    if isinstance(value, list):
+        return [resolve_batch_refs(v, results) for v in value]
+    if isinstance(value, dict):
+        return {k: resolve_batch_refs(v, results) for k, v in value.items()}
+    return value
+
+
+def run_batch(service, a):
+    steps = a.steps
+    if not steps:
+        raise Fault("INVALID", "steps cannot be empty.")
+    results = []
+    latest_rev = {}
+    for i, step in enumerate(steps):
+        if step.op == "run_batch":
+            raise Fault("INVALID", "Nested run_batch is forbidden.")
+        resolved_args = resolve_batch_refs(dict(step.args), results)
+        # Auto-chain revision for the same doc_id if omitted or marked "auto"
+        did = resolved_args.get("doc_id")
+        if did and did in latest_rev:
+            if "revision" not in resolved_args or resolved_args.get("revision") is None:
+                resolved_args["revision"] = latest_rev[did]
+        try:
+            out = service.execute(step.op, resolved_args)
+        except Exception as exc:
+            msg = str(exc)
+            code = getattr(exc, "code", "FAILED")
+            raise Fault(code, f"run_batch failed at step {i} ({step.op}): {msg} (completed={len(results)})") from None
+        results.append(out)
+        if isinstance(out, dict) and "doc_id" in out and "revision" in out:
+            latest_rev[out["doc_id"]] = out["revision"]
+    return {"completed": len(results), "results": results, "revisions": latest_rev}

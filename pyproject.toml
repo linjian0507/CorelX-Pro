@@ -17,7 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Multimedia :: Graphics :: Editors :: Vector-Based",
 ]
-dependencies = ["mcp==1.30.0", "pydantic==2.14.4", "pywin32==312; sys_platform == 'win32'", "pillow==13.0.0", "pypdf==7.4.2", "starlette==1.11.2", "uvicorn==0.58.0", "toon-format==1.2.0"]
+dependencies = ["mcp==1.30.0", "pydantic==2.14.4", "pywin32==312; sys_platform == 'win32'", "pillow==13.0.0", "pypdf==7.4.2", "starlette==1.11.2", "uvicorn==0.58.0", "toon-format==1.2.0", "segno>=1.6.1", "python-barcode>=0.15.1", "openpyxl>=3.1.5"]
 
 [project.urls]
 Homepage = "https://github.com/TheJarv1s/CorelX"
@@ -28,6 +28,7 @@ Changelog = "https://github.com/TheJarv1s/CorelX/blob/main/CHANGELOG.md"
 [project.scripts]
 corelx = "corelx.mcp_server:main"
 corelx-mcp = "corelx.mcp_server:main"
+corelx-mcp-http = "corelx.mcp_http:main"
 corelx-axi = "corelx.axi:main"
 
 [build-system]

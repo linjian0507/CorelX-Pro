@@ -1,10 +1,12 @@
-# CorelX-Pro (Unified Multi-Version Fork of CorelX)
+# CorelX-Pro (Unified All-in-One CorelDRAW MCP — 160 Tools)
 
-> **CorelX-Pro Fork Highlights** ([简体中文说明](https://github.com/linjian0507/CorelX-Pro/blob/main/README-CN.md)):
-> - **128 MCP tools (20 read / 108 write)** — adds 6 unified tools on top of upstream [`TheJarv1s/CorelX`](https://github.com/TheJarv1s/CorelX) (122 ops) inspired by [`Asaad-Siddiqui/corel-mcp`](https://github.com/Asaad-Siddiqui/corel-mcp): `attach_active_document`, `attach_open_document`, `detach_document`, `save_attached_document`, `compare_images` (Pillow diff heatmap), and `design_guide`.
-> - **Multi-version CorelDRAW support (v17–v26)** — auto-detects installed/running CorelDRAW versions (`CORELX_PROGID` / `CORELX_MIN_VERSION`), falls back to `running_process_factory` for CorelDRAW 2018/2022, and patches SVG batch import (`layer.Import` on <= v24, ~1.8s / 100 rects) and `export_pdf` (`UsePageBoundingBox`).
-> - **Fast Windows GDI font discovery** — `list_fonts` drops from ~32s COM scan to ~20ms via `EnumFontFamiliesExW` (with automatic COM fallback; set `CORELX_FONT_SOURCE=com` to disable).
-> - **Attached user documents are NEVER closed on shutdown**, even with `--discard-tests`.
+> **CorelX-Pro Highlights** ([简体中文说明](https://github.com/linjian0507/CorelX-Pro/blob/main/README-CN.md) · [完整 160 工具手册](https://github.com/linjian0507/CorelX-Pro/blob/main/docs/FULL_FEATURES_CN.md)):
+> - **160 MCP tools (25 read / 135 write)** — unifies [`TheJarv1s/CorelX`](https://github.com/TheJarv1s/CorelX) (122 ops) with features inspired by [`Asaad-Siddiqui/corel-mcp`](https://github.com/Asaad-Siddiqui/corel-mcp), [`lucasbennett7294-bit/coreldraw-mcp`](https://github.com/lucasbennett7294-bit/coreldraw-mcp), [`pefedotov/coreldraw_mcp`](https://github.com/pefedotov/coreldraw_mcp), [`wuguirongsg/coreldraw-mcp`](https://github.com/wuguirongsg/coreldraw-mcp), and [`lichong94/cdr-mcp-connector`](https://github.com/lichong94/cdr-mcp-connector).
+> - **Multi-version CorelDRAW (v17–v26)** — auto-detects installed/running instances (`CORELX_PROGID` / `CORELX_MIN_VERSION`), falls back to `running_process_factory`, patches SVG batch import (`layer.Import` on <= v24, ~1.82s / 100 rects), `export_pdf` (`UsePageBoundingBox`), and bitmap exports (`bmp`/`tif`/`webp`/`gif` via lossless PNG + Pillow fallback).
+> - **Live Attach & Safe Editing** — `attach_active_document`, `attach_open_document`, `open_document`, `detach_document`, `save_attached_document` (supports `cdr_version` downgrade), `undo_redo`, `delete_shape`/`layer`/`page`/`guides`, `set_locked`, `select_shapes`, `zoom_view`, `replace_text`, `copy_to_page`, `import_file`.
+> - **Design, Color & Effects** — `convert_colors` (Corel RGB↔CMYK), `list_arrowheads` / `set_outline_arrow`, `copy_properties` (eyedropper), `place_text_inside`, `clone_shape`, `extrude_shape`, `distort_shape`, `chamfer_shape`, `scallop_shape`, `clear_effect`, `export_file` (18+ formats), `batch_export`, `preview_inline` (MCP `ImageContent`), `compare_images` (diff heatmap), `design_guide`.
+> - **Automation & Remote Serving** — `generate_qrcode` (vector SVG), `generate_barcode` (Code128/EAN13/etc.), `read_table_data` (CSV/XLSX), `batch_merge_data`, `diff_page` (semantic JSON diff), `run_batch` (`$0.key` / `$prev.key` chaining), **fast Windows GDI `list_fonts` (~5ms)**, **Streamable HTTP server (`corelx.mcp_http`)**, and **auto-restart watchdog (`scripts/run_guard.py`)**.
+> - **Safety**: Attached/opened user documents are NEVER closed on shutdown, even with `--discard-tests`.
 
 ---
 

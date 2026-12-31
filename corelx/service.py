@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from .draw import Draw, MM, items, same, profiles, verify_profiles
-from . import batch, editing, pro_ops, sheet
+from . import batch, editing, pro_edit, pro_effects, pro_ops, pro_workflow, sheet
 from .advanced import HANDLERS
 from .assets import Assets, closed_cdr, declared_fonts, read_local
 from .tree import inert_marker, walk
@@ -112,6 +112,22 @@ class Service:
             return pro_ops.design_guide(a)
         if op == "compare_images":
             return pro_ops.compare_images(a, self.store.root)
+        if op == "read_table_data":
+            return pro_workflow.read_table_data(a)
+        if op == "run_batch":
+            return pro_workflow.run_batch(self, a)
+        if op == "batch_merge_data":
+            return pro_workflow.batch_merge_data(self.draw.app, self.store.root, a)
+        if op == "convert_colors":
+            return pro_edit.convert_colors(self.draw.app, a)
+        if op == "list_arrowheads":
+            return pro_edit.list_arrowheads(self.draw.app, a)
+        if op == "open_document":
+            src = Path(a.path)
+            if not src.is_file():
+                raise Fault("NOT_FOUND", f"CDR file not found: {src}")
+            doc = self.draw.app.OpenDocument(str(src))
+            return self._attach_doc(doc, convert_to_mm=a.convert_to_mm)
         if op == "attach_active_document":
             return self.attach_active(a)
         if op == "attach_open_document":
@@ -135,9 +151,65 @@ class Service:
         if op == "open_template_copy":
             return self.open_template(a.asset)
         record = self.target(a)
+        if op == "preview_inline":
+            return {**pro_edit.preview_inline(self.draw.app, record.doc, record.files.root, a), "doc_id": a.doc_id, "revision": record.revision}
+        if op == "diff_page":
+            return {**pro_workflow.diff_page(record.doc, a.doc_id, a), "doc_id": a.doc_id, "revision": record.revision}
         if op == "save_attached_document":
-            result = self.draw.save_attached(record.doc, a.destination_path, a.overwrite)
+            result = self.draw.save_attached(record.doc, a.destination_path, a.overwrite, a.cdr_version)
+            if result.get("saved"):
+                record.attached = True
             return self.finish(record, a, result)
+        if op == "import_file":
+            return self.finish(record, a, pro_edit.import_local_file(
+                self.draw.app, record.doc, a.path, a.x_mm, a.y_mm, a.width_mm, a.height_mm, a.layer_name
+            ))
+        if op == "export_file":
+            return self.finish(record, a, pro_edit.export_file(self.draw.app, record.doc, a))
+        if op == "batch_export":
+            return self.finish(record, a, pro_edit.batch_export(self.draw.app, record.doc, a))
+        if op == "undo_redo":
+            return self.finish(record, a, pro_edit.undo_redo(record.doc, a))
+        if op == "delete_shape":
+            return self.finish(record, a, pro_edit.delete_shape(record.doc, a))
+        if op == "delete_layer":
+            return self.finish(record, a, pro_edit.delete_layer(record.doc, a))
+        if op == "delete_page":
+            return self.finish(record, a, pro_edit.delete_page(record.doc, a))
+        if op == "delete_guides":
+            return self.finish(record, a, pro_edit.delete_guides(record.doc, a))
+        if op == "set_locked":
+            return self.finish(record, a, pro_edit.set_locked(record.doc, a))
+        if op == "select_shapes":
+            return self.finish(record, a, pro_edit.select_shapes(self.draw.app, record.doc, a))
+        if op == "zoom_view":
+            return self.finish(record, a, pro_edit.zoom_view(self.draw.app, record.doc, a))
+        if op == "replace_text":
+            return self.finish(record, a, pro_edit.replace_text(record.doc, a))
+        if op == "copy_to_page":
+            return self.finish(record, a, pro_edit.copy_to_page(self.draw.app, record.doc, a))
+        if op == "set_outline_arrow":
+            return self.finish(record, a, pro_effects.set_outline_arrow(self.draw.app, record.doc, a))
+        if op == "copy_properties":
+            return self.finish(record, a, pro_effects.copy_properties(record.doc, a))
+        if op == "place_text_inside":
+            return self.finish(record, a, pro_effects.place_text_inside(record.doc, a))
+        if op == "clone_shape":
+            return self.finish(record, a, pro_effects.clone_shape(record.doc, a))
+        if op == "extrude_shape":
+            return self.finish(record, a, pro_effects.extrude_shape(record.doc, a))
+        if op == "distort_shape":
+            return self.finish(record, a, pro_effects.distort_shape(record.doc, a))
+        if op == "chamfer_shape":
+            return self.finish(record, a, pro_effects.chamfer_shape(record.doc, a))
+        if op == "scallop_shape":
+            return self.finish(record, a, pro_effects.scallop_shape(record.doc, a))
+        if op == "clear_effect":
+            return self.finish(record, a, pro_effects.clear_effect(record.doc, a))
+        if op == "generate_qrcode":
+            return self.finish(record, a, pro_workflow.generate_qrcode(self.draw.app, record.doc, record.files.root, a))
+        if op == "generate_barcode":
+            return self.finish(record, a, pro_workflow.generate_barcode(self.draw.app, record.doc, record.files.root, a))
         if op == "impose_grid":
             return sheet.impose(self, record, a)
         if op == "create_shapes_batch":
