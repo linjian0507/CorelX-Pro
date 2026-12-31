@@ -2,7 +2,7 @@
 from .draw import bounds, check_size, items, same
 from .editing import column_geometry, envelope_points, inside, native_color, shadow_info
 from .layout import row, shape
-from .model import Fault
+from .model import Fault, PAGE_SHAPES
 from .tree import walk
 
 
@@ -62,33 +62,36 @@ def set_drop_shadow(c, a):
     if s.Type == 6 and not s.Text.IsArtisticText:
         raise Fault("SHAPE_TYPE", "Select a vector shape or artistic text.")
     effect = sole_effect(s, 5)
-    if effect is None and sum(1 for _ in walk(page.Shapes)) >= 100:
-        raise Fault("LIMIT", "Test page has reached its object limit.")
-    index = next(i for i, member in enumerate(items(page.Shapes), 1) if member.StaticID == a.shape_id)
-    state = c.draw.snapshot(c.doc)
-    clone = c.doc.Clone()
-    if same(clone, c.doc):
-        raise Fault("CONTEXT", "Expected an independent measuring copy.")
+    if effect is None and sum(1 for _ in walk(page.Shapes)) >= PAGE_SHAPES:
+        raise Fault("LIMIT", "Page has reached its object limit.")
+    group_started = False
     try:
-        clone.Unit = c.doc.Unit
-        p = clone.Pages.Item(page.Index)
-        probe = p.Shapes.Item(index)
-        if probe.Type != s.Type:
-            raise Fault("CONTEXT", "Unexpected shadow measuring source.")
-        check_size(bounds(p, probe), bounds(page, s))
-        ds = change_shadow(c.app, probe, sole_effect(probe, 5), a)
-        inside(p, *bounds(p, ds.ShadowGroup))
-    finally:
-        clone.Dirty = False
-        clone.Close()
-    c.draw.guard(c.doc, state)
-    change_shadow(c.app, s, effect, a)
-    result = shadow_info(page, s.Effects.Item(1).DropShadow)
-    inside(page, *result["shadow_bounds_mm"])
-    check_size([result["offset_x_mm"], result["offset_y_mm"]], [a.offset_x_mm, a.offset_y_mm])
-    if (result["opacity"], result["feather"], result["color"]) != (a.opacity, a.feather, a.color.model_dump()):
-        raise Fault("VERIFY", "Corel returned different shadow settings.")
-    return {**row(page, s), **result}
+        c.doc.BeginCommandGroup("CorelX drop shadow")
+        group_started = True
+    except Exception:
+        pass
+    try:
+        change_shadow(c.app, s, effect, a)
+        result = shadow_info(page, s.Effects.Item(1).DropShadow)
+        inside(page, *result["shadow_bounds_mm"])
+        check_size([result["offset_x_mm"], result["offset_y_mm"]], [a.offset_x_mm, a.offset_y_mm])
+        if (result["opacity"], result["feather"], result["color"]) != (a.opacity, a.feather, a.color.model_dump()):
+            raise Fault("VERIFY", "Corel returned different shadow settings.")
+        if group_started:
+            c.doc.EndCommandGroup()
+            group_started = False
+        return {**row(page, s), **result}
+    except Exception:
+        if group_started:
+            try:
+                c.doc.EndCommandGroup()
+            except Exception:
+                pass
+            try:
+                c.doc.Undo()
+            except Exception:
+                pass
+        raise
 
 
 def set_envelope(c, a):

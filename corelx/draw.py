@@ -337,7 +337,10 @@ class Draw:
                 or layer.IsSpecialLayer or not layer.Editable or not layer.Visible
                 or page.Shapes.Count > PAGE_SHAPES):
             raise Fault("CONTEXT", "Test document context changed.")
-        use_native = False if (allow_named and page.Shapes.Count <= 300) else self.large(doc)
+        strict_native = os.environ.get("CORELX_STRICT_NATIVE", "").strip() == "1"
+        use_native = self.large(doc) if strict_native else (
+            False if page.Shapes.Count <= 600 else self.large(doc)
+        )
         if use_native:
             # Corel v26 can emit several distinct, repeatable encodings of the
             # same drawing. Record complete digests only at an owned transition.

@@ -135,18 +135,19 @@ class Worker:
                 if op == "create_shapes_batch":
                     # Thousands of optional StaticIDs or native CMYK assignments cost extra COM calls.
                     timeout *= 10
+                if op == "run_batch" and isinstance(args, dict) and isinstance(args.get("steps"), list):
+                    timeout *= max(2, min(10, len(args["steps"]) // 8 + 1))
                 data = future.result(timeout)
             except TimeoutError:
                 cancelled = future.cancel()
+                if cancelled:
+                    raise Fault("TIMEOUT", "Queued request cancelled.")
                 if op in LONG_OPERATIONS:
-                    if cancelled:
-                        raise Fault("TIMEOUT", "Queued request cancelled.")
                     # An in-flight COM call can still publish files. Keep the STA and return its actual outcome.
                     logging.info("op=%s status=WAITING_FOR_COM", op)
                     return {"ok": True, "data": future.result()}
                 self.stop()
-                raise Fault("TIMEOUT", "Queued request cancelled." if cancelled else
-                            "In-flight result unknown. Inspect CorelDRAW before retrying.")
+                raise Fault("TIMEOUT", "In-flight result unknown. Inspect CorelDRAW before retrying.")
             return {"ok": True, "data": data}
         except Exception as e:
             code = e.code if isinstance(e, Fault) else "STOPPED"

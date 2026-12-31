@@ -96,6 +96,105 @@ class ProFullTests(unittest.TestCase):
             unauth = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             self.assertEqual(unauth.status_code, 401)
 
+    def test_run_batch_transaction_dedups_guard_and_baseline_and_restores_opt(self):
+        from corelx.service import TestDocument
+        from corelx.storage import Storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(write=True, root=tmp)
+            app = MagicMock()
+            app.Optimization = False
+            app.Documents.Count = 1
+            fake_doc = MagicMock()
+            fake_doc.Name = "batch.cdr"
+            fake_doc.ActivePage.Shapes.Count = 0
+            app.ActiveDocument = fake_doc
+            draw = MagicMock()
+            draw.app = app
+            draw.baseline.return_value = ("state",)
+            draw.rectangle.side_effect = [
+                {"shape_id": 1, "bounds_mm": [1, 1, 10, 10]},
+                {"shape_id": 2, "bounds_mm": [2, 2, 10, 10]},
+                {"shape_id": 3, "bounds_mm": [3, 3, 10, 10]},
+            ]
+            svc.adapter = draw
+            did = "c" * 32
+            svc.documents[did] = TestDocument(fake_doc, ("init",), Storage(tmp), revision=0, attached=True)
+
+            # Confirm >100 steps validate cleanly (max_length=500)
+            big = validate("run_batch", {
+                "steps": [{"op": "health", "args": {}} for _ in range(150)]
+            }, True)
+            self.assertEqual(len(big.steps), 150)
+
+            a = validate("run_batch", {
+                "steps": [
+                    {"op": "create_rectangle", "args": {"doc_id": did, "revision": 0, "x_mm": 1, "y_mm": 1, "width_mm": 10, "height_mm": 10}},
+                    {"op": "create_rectangle", "args": {"doc_id": did, "x_mm": 2, "y_mm": 2, "width_mm": 10, "height_mm": 10}},
+                    {"op": "create_rectangle", "args": {"doc_id": did, "x_mm": 3, "y_mm": 3, "width_mm": 10, "height_mm": 10}},
+                ]
+            }, True)
+            res = run_batch(svc, a)
+            self.assertEqual(res["completed"], 3)
+            self.assertEqual(res["revisions"][did], 3)
+            # Only 1 guard at start, 1 baseline at end, Optimization restored to False
+            self.assertEqual(draw.guard.call_count, 1)
+            self.assertEqual(draw.baseline.call_count, 1)
+            self.assertFalse(app.Optimization)
+            fake_doc.BeginCommandGroup.assert_called_once()
+            fake_doc.EndCommandGroup.assert_called_once()
+
+            # Error mid-batch must still restore Optimization and flush EndCommandGroup
+            fake_doc.reset_mock()
+            draw.rectangle.side_effect = RuntimeError("boom")
+            bad = validate("run_batch", {
+                "steps": [
+                    {"op": "create_rectangle", "args": {"doc_id": did, "revision": 3, "x_mm": 1, "y_mm": 1, "width_mm": 10, "height_mm": 10}},
+                ]
+            }, True)
+            with self.assertRaises(Fault):
+                run_batch(svc, bad)
+            self.assertFalse(app.Optimization)
+            self.assertFalse(svc._batch_active)
+            fake_doc.EndCommandGroup.assert_called_once()
+
+    def test_worker_queued_timeout_does_not_stop_worker(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from corelx.worker import Worker
+
+        started = threading.Event()
+        release = threading.Event()
+
+        class FakeSvc:
+            def execute(self, op, args):
+                if op == "run_batch":
+                    started.set()
+                    release.wait(1.0)
+                    return {"completed": 1}
+                return {"ok": True}
+
+            def close(self):
+                pass
+
+        w = Worker(make_service=FakeSvc, timeout=0.15)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_long = pool.submit(w.call, "run_batch", {"steps": [{"op": "health", "args": {}}]})
+                started.wait(1.0)
+                f_queued = pool.submit(w.call, "health", {})
+                r_queued = f_queued.result(timeout=2.0)
+                release.set()
+                r_long = f_long.result(timeout=2.0)
+            self.assertEqual(r_queued["error"]["code"], "TIMEOUT")
+            self.assertIn("Queued", r_queued["error"]["message"])
+            self.assertTrue(r_long["ok"])
+            self.assertFalse(w.stopped)
+            self.assertTrue(w.call("health", {})["ok"])
+        finally:
+            release.set()
+            w.close()
+
 
 if __name__ == "__main__":
     unittest.main()

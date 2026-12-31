@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -83,6 +84,24 @@ class TestDocument:
     orig_unit: int | None = None
 
 
+_COM_BUSY_HRS = {-2147418111, -2147417846}  # RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER
+_COM_BUSY_DELAYS = (0.25, 0.5, 1.0, 2.0)
+
+
+def _retry_com_busy(fn):
+    for attempt in range(len(_COM_BUSY_DELAYS) + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            hr = getattr(exc, "hresult", None)
+            if hr is None and getattr(exc, "args", None) and isinstance(exc.args[0], int):
+                hr = exc.args[0]
+            if hr in _COM_BUSY_HRS and attempt < len(_COM_BUSY_DELAYS):
+                sleep(_COM_BUSY_DELAYS[attempt])
+                continue
+            raise
+
+
 class Service:
     def __init__(self, *, write=False, activate=False, discard=False, factory=Draw, root=None, cdr_file=None,
                  allow_legacy=False, allow_fonts=False):
@@ -98,6 +117,10 @@ class Service:
         self.templates = {}
         self.fonts = None
         self._com_fonts_loaded = False
+        self._batch_active = False
+        self._batch_guarded = set()
+        self._batch_dirty = set()
+        self._batch_cmd_groups = {}
 
     @property
     def draw(self):
@@ -232,11 +255,12 @@ class Service:
                 if exc.code == "MUTATION_UNCERTAIN":
                     raise
                 # A rejected precondition is recoverable only if COM confirms the original state.
-                if record.attached:
-                    self.draw.guard(record.doc, record.state, allow_named=True)
-                else:
-                    self.draw.guard(record.doc, record.state)
-                record.blocked = False
+                if not self._batch_active:
+                    if record.attached:
+                        self.draw.guard(record.doc, record.state, allow_named=True)
+                    else:
+                        self.draw.guard(record.doc, record.state)
+                    record.blocked = False
                 raise
             return self.finish(record, a, result)
         if op == "inspect_owned_shape":
@@ -486,17 +510,58 @@ class Service:
             raise Fault("NOT_OWNED", "Unknown test document in this process.")
         if record.blocked or record.revision != a.revision:
             raise Fault("STALE", "Revision stale or document requires inspection.")
+        if self._batch_active and a.doc_id in self._batch_guarded:
+            return record
         if len(self.documents) > 1 and self.owned_active_other(record.doc):
             if record.attached:
-                self.draw.guard(record.doc, record.state, active=False, allow_named=True)
+                _retry_com_busy(lambda: self.draw.guard(record.doc, record.state, active=False, allow_named=True))
             else:
-                self.draw.guard(record.doc, record.state, active=False)
+                _retry_com_busy(lambda: self.draw.guard(record.doc, record.state, active=False))
             record.doc.Activate()
         if record.attached:
-            self.draw.guard(record.doc, record.state, allow_named=True)
+            _retry_com_busy(lambda: self.draw.guard(record.doc, record.state, allow_named=True))
         else:
-            self.draw.guard(record.doc, record.state)
+            _retry_com_busy(lambda: self.draw.guard(record.doc, record.state))
+        if self._batch_active:
+            self._batch_guarded.add(a.doc_id)
+            self._begin_batch_group(a.doc_id, record.doc)
         return record
+
+    def _begin_batch_group(self, doc_id, doc):
+        if doc_id in self._batch_cmd_groups:
+            return
+        try:
+            doc.BeginCommandGroup("CorelX batch")
+            self._batch_cmd_groups[doc_id] = doc
+        except Exception:
+            pass
+
+    def flush_batch(self, *, refresh_ui=True):
+        groups = list(self._batch_cmd_groups.values())
+        self._batch_cmd_groups.clear()
+        for doc in groups:
+            try:
+                doc.EndCommandGroup()
+            except Exception:
+                pass
+        if refresh_ui and self.adapter is not None:
+            app = getattr(self.adapter, "app", None)
+            if app is not None:
+                try:
+                    _retry_com_busy(app.Refresh)
+                except Exception:
+                    pass
+        dirty = list(self._batch_dirty)
+        self._batch_dirty.clear()
+        self._batch_guarded.clear()
+        for doc_id in dirty:
+            rec = self.documents.get(doc_id)
+            if rec is None or rec.blocked:
+                continue
+            if rec.attached:
+                rec.state = _retry_com_busy(lambda r=rec: self.draw.baseline(r.doc, allow_named=True))
+            else:
+                rec.state = _retry_com_busy(lambda r=rec: self.draw.baseline(r.doc))
 
     def owned_active_other(self, doc):
         app = getattr(self.draw, "app", None)
@@ -541,10 +606,15 @@ class Service:
         return self.finish(rec, a, result)
 
     def finish(self, rec, a, result):
+        if self._batch_active:
+            self._batch_dirty.add(a.doc_id)
+            rec.revision += 1
+            rec.blocked = False
+            return {**result, "doc_id": a.doc_id, "revision": rec.revision}
         if rec.attached:
-            rec.state = self.draw.baseline(rec.doc, allow_named=True)
+            rec.state = _retry_com_busy(lambda: self.draw.baseline(rec.doc, allow_named=True))
         else:
-            rec.state = self.draw.baseline(rec.doc)
+            rec.state = _retry_com_busy(lambda: self.draw.baseline(rec.doc))
         rec.revision += 1
         rec.blocked = False
         return {**result, "doc_id": a.doc_id, "revision": rec.revision}

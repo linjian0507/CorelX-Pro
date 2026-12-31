@@ -210,28 +210,104 @@ def resolve_batch_refs(value, results):
     return value
 
 
+_FLUSH_BEFORE_OPS = {
+    "save_as", "save_attached_document", "export_file", "export_preview",
+    "preview_inline", "export_pdf", "export_svg", "publish_pdf",
+    "batch_export", "undo_redo", "detach_document",
+}
+_NO_OPT_OPS = {"set_rectangle_corners"}
+_NEW_DOC_OPS = {
+    "create_document", "open_document", "open_template_copy",
+    "attach_active_document", "attach_open_document",
+}
+
+
+def _set_optimization(service, state_box, enabled):
+    adapter = getattr(service, "adapter", None)
+    app = getattr(adapter, "app", None) if adapter is not None else None
+    if app is None:
+        return
+    if enabled:
+        if not state_box["active"]:
+            try:
+                state_box["prev"] = bool(app.Optimization)
+                app.Optimization = True
+                state_box["app"] = app
+                state_box["active"] = True
+            except Exception:
+                pass
+    else:
+        if state_box["active"]:
+            saved_app = state_box["app"] or app
+            try:
+                saved_app.Optimization = state_box["prev"]
+            except Exception:
+                pass
+            state_box["active"] = False
+            state_box["app"] = None
+
+
 def run_batch(service, a):
     steps = a.steps
     if not steps:
         raise Fault("INVALID", "steps cannot be empty.")
+    has_tx = hasattr(service, "_batch_active") and hasattr(service, "flush_batch")
     results = []
     latest_rev = {}
-    for i, step in enumerate(steps):
-        if step.op == "run_batch":
-            raise Fault("INVALID", "Nested run_batch is forbidden.")
-        resolved_args = resolve_batch_refs(dict(step.args), results)
-        # Auto-chain revision for the same doc_id if omitted or marked "auto"
-        did = resolved_args.get("doc_id")
-        if did and did in latest_rev:
-            if "revision" not in resolved_args or resolved_args.get("revision") is None:
-                resolved_args["revision"] = latest_rev[did]
-        try:
-            out = service.execute(step.op, resolved_args)
-        except Exception as exc:
-            msg = str(exc)
-            code = getattr(exc, "code", "FAILED")
-            raise Fault(code, f"run_batch failed at step {i} ({step.op}): {msg} (completed={len(results)})") from None
-        results.append(out)
-        if isinstance(out, dict) and "doc_id" in out and "revision" in out:
-            latest_rev[out["doc_id"]] = out["revision"]
-    return {"completed": len(results), "results": results, "revisions": latest_rev}
+    opt_state = {"active": False, "prev": False, "app": None}
+
+    def enter_tx():
+        if has_tx and not service._batch_active:
+            service._batch_active = True
+            _set_optimization(service, opt_state, True)
+
+    def leave_tx(*, refresh_ui=True):
+        if has_tx:
+            service._batch_active = False
+            _set_optimization(service, opt_state, False)
+            service.flush_batch(refresh_ui=refresh_ui)
+
+    enter_tx()
+    try:
+        for i, step in enumerate(steps):
+            if step.op == "run_batch":
+                raise Fault("INVALID", "Nested run_batch is forbidden.")
+            if has_tx and step.op in _FLUSH_BEFORE_OPS and service._batch_active:
+                leave_tx(refresh_ui=True)
+            resolved_args = resolve_batch_refs(dict(step.args), results)
+            # Auto-chain revision for the same doc_id if omitted or marked "auto"
+            did = resolved_args.get("doc_id")
+            if did and did in latest_rev:
+                if "revision" not in resolved_args or resolved_args.get("revision") is None:
+                    resolved_args["revision"] = latest_rev[did]
+            paused_opt = False
+            if has_tx and step.op in _NO_OPT_OPS and opt_state["active"]:
+                _set_optimization(service, opt_state, False)
+                paused_opt = True
+            try:
+                out = service.execute(step.op, resolved_args)
+            except Exception as exc:
+                msg = str(exc)
+                code = getattr(exc, "code", "FAILED")
+                raise Fault(code, f"run_batch failed at step {i} ({step.op}): {msg} (completed={len(results)})") from None
+            finally:
+                if paused_opt and service._batch_active:
+                    _set_optimization(service, opt_state, True)
+            results.append(out)
+            if isinstance(out, dict) and "doc_id" in out and "revision" in out:
+                latest_rev[out["doc_id"]] = out["revision"]
+            if has_tx:
+                if step.op in _FLUSH_BEFORE_OPS and i + 1 < len(steps):
+                    enter_tx()
+                elif step.op in _NEW_DOC_OPS and isinstance(out, dict) and "doc_id" in out:
+                    new_did = out["doc_id"]
+                    rec = getattr(service, "documents", {}).get(new_did)
+                    if rec is not None and service._batch_active:
+                        service._batch_guarded.add(new_did)
+                        if hasattr(service, "_begin_batch_group"):
+                            service._begin_batch_group(new_did, rec.doc)
+                    if service._batch_active:
+                        _set_optimization(service, opt_state, True)
+        return {"completed": len(results), "results": results, "revisions": latest_rev}
+    finally:
+        leave_tx(refresh_ui=True)

@@ -2,7 +2,7 @@
 
 [![CorelDRAW](https://img.shields.io/badge/CorelDRAW-v17--v26-218739)](https://github.com/linjian0507/CorelX-Pro)
 [![MCP Tools](https://img.shields.io/badge/MCP%20Tools-160%20(25%20Read%20%2F%20135%20Write)-0E6B15)](https://github.com/linjian0507/CorelX-Pro/blob/main/docs/FULL_FEATURES_CN.md)
-[![Offline Tests](https://img.shields.io/badge/Tests-214%2F214%20OK-218739)](https://github.com/linjian0507/CorelX-Pro)
+[![Offline Tests](https://img.shields.io/badge/Tests-216%2F216%20OK-218739)](https://github.com/linjian0507/CorelX-Pro)
 [![License: MIT](https://img.shields.io/badge/License-MIT-218739)](https://github.com/linjian0507/CorelX-Pro/blob/main/LICENSE)
 
 [English README](https://github.com/linjian0507/CorelX-Pro/blob/main/README.md) · **简体中文** · [完整 160 工具手册](https://github.com/linjian0507/CorelX-Pro/blob/main/docs/FULL_FEATURES_CN.md)
@@ -17,12 +17,12 @@
 | --- | :---: | --- |
 | 1. 连接、文档与会话管理 | 17 | 多版本自动发现、`attach_active_document` / `open_document`（**退出绝不关闭用户文件**）、`save_attached_document`（支持 `cdr_version` 降版本存 X4/X7）、`undo_redo`、`zoom_view`、`design_guide` |
 | 2. 页面与图层管理 | 12 | 增删改页面、排序/缩放、增删改图层、锁定/可见/可打印、水平/垂直/斜向辅助线增删 |
-| 3. 基础绘图与批量矢量 | 12 | 矩形、椭圆、贝塞尔路径、多边形、螺旋线、网格、标注、连接线、**`create_shapes_batch`（1.82s / 100 矩形）**、**`run_batch` 多工具连环原子批处理**、`import_file` |
+| 3. 基础绘图与批量矢量 | 12 | 矩形、椭圆、贝塞尔路径、多边形、螺旋线、网格、标注、连接线、**`create_shapes_batch`（1.82s / 100 矩形）**、**`run_batch` 事务级原子批处理（上限 500 步，`Optimization=True` + 单次命令组 + 去重快照）**、`import_file` |
 | 4. 对象选择、变换、排列与删除 | 22 | 按规则筛选、选中控制、锁定/解锁、移动/缩放/旋转/斜切/镜像、**`clone_shape` 链接克隆**、跨页复制、对齐分布、群组/解组、删除对象、俄/中/英名称行排序 |
 | 5. 布尔运算、曲线节点与结构加工 | 24 | 焊接/修剪/相交、节点增删移与手柄编辑、**圆角/`chamfer_shape` 倒斜角/`scallop_shape` 扇贝角**、偏移轮廓、边界提取、PowerClip、图框裁剪内容提取、符号系统 |
 | 6. 富文本排版与字体管理 | 22 | **毫秒级 GDI `list_fonts`（~5ms）**、**`format_text_range` 单段中文多色/多字号/多字重混排**、`replace_text` 全局查找替换、艺术字↔段落框、分栏/行距/缩进/项目符号/首字下沉/OpenType、路径文字、**`place_text_inside` 文字置入封闭图形** |
 | 7. 色彩、填充、描边与箭头 | 14 | **`convert_colors`（Corel 色彩管理 RGB↔CMYK）**、专色/渐变多色标、**`list_arrowheads`（115 种原生箭头）/`set_outline_arrow`**、叠印控制、**`copy_properties` 属性吸管**、色调调整、渐变透明 |
-| 8. 交互式实时特效 | 9 | 阴影、封套、调和、实时轮廓图、透镜、**`extrude_shape` 3D 立体化挤出**、**`distort_shape` 推拉/扭转/拉链扭曲**、**`clear_effect` 清除/分离特效** |
+| 8. 交互式实时特效 | 9 | **零克隆极速 `set_drop_shadow`（消除整文档 `doc.Clone()`，实测 `0.02s` 创建阴影）**、封套、调和、实时轮廓图、透镜、**`extrude_shape` 3D 立体化挤出**、**`distort_shape` 推拉/扭转/拉链扭曲**、**`clear_effect` 清除/分离特效** |
 | 9. 位图处理与矢量化 | 5 | 栅格化副本、位图特效、重采样（DPI/像素）、色彩模式转换（灰度/RGB/CMYK/Lab）、PowerTRACE 描摹转矢量 |
 | 10. 二维码、条形码与数据合并 | 4 | **`generate_qrcode` 纯矢量二维码（segno）**、**`generate_barcode` 纯矢量条形码（Code128/EAN13/Code39 等）**、**`read_table_data` 离线读 CSV/XLSX**、**`batch_merge_data` 模板批量套版出稿** |
 | 11. 诊断、预检、差异比对与拼版 | 11 | 印前预检、页面范围/图层/文本流/PowerClip/色彩/位图链接/曲线指标诊断、**`diff_page` 语义级 JSON 差异对比**、**`compare_images` 伪彩像素差异热力图**、`impose_grid` 网格拼版 |
@@ -114,7 +114,8 @@ $env:CORELX_MCP_TOKEN = "换成你自己的随机长密钥"
 
 ## 四、测试与致谢
 
-- 离线单元测试：`214/214` 全部通过（`.venv\Scripts\python.exe -m unittest discover -s tests -q`）。
+- 离线单元测试：`216/216` 全部通过（`.venv\Scripts\python.exe -m unittest discover -s tests -q`）。
+- 性能与稳定性优化：`run_batch` 事务模式（`Optimization=True`、单次 `BeginCommandGroup`/`EndCommandGroup`、批内去重 `guard()`/`baseline()`、在 `set_rectangle_corners` 期间自动暂停 `Optimization` 以避开 CorelDRAW 2018 圆角属性缓存延迟）、零克隆 `set_drop_shadow`（`0.02s` 创建阴影，原版因整文档克隆叠加重绘高达 `11.5s`）、`RPC_E_CALL_REJECTED` 自动退避重试、`snapshot()` 内存态阈值放宽至 `600`（设 `CORELX_STRICT_NATIVE=1` 可恢复严格模式），以及 `worker.py` 排队超时防误停 `STOPPED`。
 - 底座与 122 个原生 CorelDRAW 操作源自 [`TheJarv1s/CorelX`](https://github.com/TheJarv1s/CorelX)（MIT）。
 - 交互附着、视觉对比热力图及设计指南结构参考 [`Asaad-Siddiqui/corel-mcp`](https://github.com/Asaad-Siddiqui/corel-mcp)（Apache-2.0，同源 [`CubicDev1/corel-mcp`](https://github.com/CubicDev1/corel-mcp)）。
 - 降版本保存、色彩引擎转换、撤销重做、全局替换、跨页复制与视图缩放思路参考 [`lucasbennett7294-bit/coreldraw-mcp`](https://github.com/lucasbennett7294-bit/coreldraw-mcp)。

@@ -1570,7 +1570,7 @@ class BatchStep(Args):
 
 
 class RunBatch(Args):
-    steps: list[BatchStep] = Field(min_length=1, max_length=100)
+    steps: list[BatchStep] = Field(min_length=1, max_length=500)
 
 
 PRO_MODELS = {
