@@ -157,10 +157,42 @@ def text_flow_row(record):
                 story_overflow=story_overflow, overflow=story_overflow and next_frame is None)
 
 
+def _fast_text_records(c, a):
+    """Return (page, shape, sid, 6, parent_id, relation) via FindShapes('', 6, True) if supported, else None."""
+    records = []
+    for page in pages(c.doc, a):
+        finder = getattr(page.Shapes, "FindShapes", None)
+        if finder is None:
+            return None
+        try:
+            found = finder("", 6, True)
+            count = getattr(found, "Count", None)
+            item_fn = getattr(found, "Item", None)
+            if not isinstance(count, int) or item_fn is None or count > PAGE_SHAPES:
+                return None
+            for i in range(1, count + 1):
+                s = item_fn(i)
+                sid = int(s.StaticID)
+                kind = int(s.Type)
+                if kind != 6:
+                    return None
+                parent_group = getattr(s, "ParentGroup", None)
+                if parent_group is not None:
+                    parent_id, relation = int(parent_group.StaticID), "group"
+                else:
+                    parent_id, relation = None, "page"
+                records.append((page, s, sid, kind, parent_id, relation))
+        except Exception:
+            return None
+    return records
+
+
 def inspect_text_flow(c, a):
     """Read text-frame links, page/shape IDs, character counts and terminal overflow. Use overflow_only to page through overflowing frames."""
     def rows():
-        for record in shape_records(c, a):
+        fast = _fast_text_records(c, a)
+        source = fast if fast is not None else shape_records(c, a)
+        for record in source:
             if record[3] == 6:
                 row = text_flow_row(record)
                 if not a.overflow_only or row["overflow"]:

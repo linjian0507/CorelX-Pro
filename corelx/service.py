@@ -9,7 +9,8 @@ from time import sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
-from .draw import Draw, MM, items, same, profiles, verify_profiles
+from .draw import Draw, MM, batch_cache_clear, items, same, profiles, verify_profiles
+from .vectors import outer_command_group_depth
 from . import batch, editing, pro_edit, pro_effects, pro_ops, pro_workflow, sheet
 from .advanced import HANDLERS
 from .assets import Assets, closed_cdr, declared_fonts, read_local
@@ -533,6 +534,7 @@ class Service:
         try:
             doc.BeginCommandGroup("CorelX batch")
             self._batch_cmd_groups[doc_id] = doc
+            outer_command_group_depth(+1)
         except Exception:
             pass
 
@@ -544,6 +546,9 @@ class Service:
                 doc.EndCommandGroup()
             except Exception:
                 pass
+            finally:
+                outer_command_group_depth(-1)
+        batch_cache_clear()
         if refresh_ui and self.adapter is not None:
             app = getattr(self.adapter, "app", None)
             if app is not None:

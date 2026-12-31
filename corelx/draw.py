@@ -24,11 +24,45 @@ def items(collection, start=0, limit=PAGE_SHAPES):
     return [collection.Item(i) for i in range(start + 1, min(collection.Count, start + limit) + 1)]
 
 
+_BATCH_SHAPE_CACHE = None
+
+
+def batch_cache_set(enabled: bool):
+    """Enable or disable the per-run_batch O(1) StaticID shape lookup cache."""
+    global _BATCH_SHAPE_CACHE
+    _BATCH_SHAPE_CACHE = {} if enabled else None
+
+
+def batch_cache_clear():
+    if _BATCH_SHAPE_CACHE is not None:
+        _BATCH_SHAPE_CACHE.clear()
+
+
+def batch_cache_put(page, shape):
+    if _BATCH_SHAPE_CACHE is None or shape is None:
+        return
+    try:
+        _BATCH_SHAPE_CACHE[(page.Index, int(shape.StaticID))] = shape
+    except Exception:
+        pass
+
+
 def find_top_level(page, sid):
     """Locate a top-level shape by StaticID, including named imported objects."""
+    if _BATCH_SHAPE_CACHE is not None:
+        key = (page.Index, sid)
+        cached = _BATCH_SHAPE_CACHE.get(key)
+        if cached is not None:
+            try:
+                if int(cached.StaticID) == sid:
+                    return cached
+            except Exception:
+                pass
+            _BATCH_SHAPE_CACHE.pop(key, None)
     collection = page.Shapes
     candidate = collection.FindShape("", 0, sid, False)
     if candidate is not None and candidate.StaticID == sid:
+        batch_cache_put(page, candidate)
         return candidate
     # In v26 an empty/omitted Name does not match named SVG imports,
     # even with a valid StaticID. Keep the fallback bounded and non-recursive.
@@ -37,6 +71,7 @@ def find_top_level(page, sid):
     for i in range(1, collection.Count + 1):
         candidate = collection.Item(i)
         if candidate.StaticID == sid:
+            batch_cache_put(page, candidate)
             return candidate
     return None
 
@@ -440,6 +475,7 @@ class Draw:
             raise Fault("BOUNDS", "Rectangle exceeds page.")
         shape = doc.ActiveLayer.CreateRectangle2(page.LeftX + a.x_mm, page.TopY - a.y_mm - a.height_mm,
                                                 a.width_mm, a.height_mm)
+        batch_cache_put(page, shape)
         check_size(bounds(page, shape), (a.x_mm, a.y_mm, a.width_mm, a.height_mm))
         from .editing import apply_style
         apply_style(self.app, shape, a)
@@ -450,6 +486,7 @@ class Draw:
         if a.x_mm >= page.SizeWidth or a.y_mm >= page.SizeHeight:
             raise Fault("BOUNDS", "Text anchor exceeds page.")
         s = doc.ActiveLayer.CreateArtisticText(page.LeftX + a.x_mm, page.TopY - a.y_mm, a.text)
+        batch_cache_put(page, s)
         s.LeftX, s.TopY = page.LeftX + a.x_mm, page.TopY - a.y_mm
         box = bounds(page, s)
         if box[0] + box[2] > page.SizeWidth or box[1] + box[3] > page.SizeHeight:

@@ -137,6 +137,12 @@ class ProFullTests(unittest.TestCase):
             res = run_batch(svc, a)
             self.assertEqual(res["completed"], 3)
             self.assertEqual(res["revisions"][did], 3)
+            # Timing payload included
+            self.assertIn("timing", res)
+            self.assertIn("total_ms", res["timing"])
+            self.assertIn("flush_ms", res["timing"])
+            self.assertEqual(res["timing"]["by_op_ms"]["create_rectangle"]["count"], 3)
+            self.assertEqual(len(res["timing"]["slowest"]), 3)
             # Only 1 guard at start, 1 baseline at end, Optimization restored to False
             self.assertEqual(draw.guard.call_count, 1)
             self.assertEqual(draw.baseline.call_count, 1)
@@ -194,6 +200,146 @@ class ProFullTests(unittest.TestCase):
         finally:
             release.set()
             w.close()
+
+    def test_batch_shape_cache_hit_and_invalidation(self):
+        from corelx.draw import batch_cache_clear, batch_cache_set, find_top_level
+
+        page = MagicMock()
+        page.Index = 1
+        shp = MagicMock()
+        shp.StaticID = 77
+        page.Shapes.FindShape.return_value = shp
+
+        batch_cache_set(True)
+        try:
+            first = find_top_level(page, 77)
+            second = find_top_level(page, 77)
+            self.assertIs(first, shp)
+            self.assertIs(second, shp)
+            # Second lookup hits O(1) cache without touching COM FindShape again
+            self.assertEqual(page.Shapes.FindShape.call_count, 1)
+
+            batch_cache_clear()
+            third = find_top_level(page, 77)
+            self.assertIs(third, shp)
+            self.assertEqual(page.Shapes.FindShape.call_count, 2)
+        finally:
+            batch_cache_set(False)
+
+        fourth = find_top_level(page, 77)
+        self.assertIs(fourth, shp)
+        self.assertEqual(page.Shapes.FindShape.call_count, 3)
+
+    def test_nested_command_group_skipped_inside_outer_group(self):
+        from corelx.vectors import _command_group, outer_command_group_depth
+
+        doc = MagicMock()
+        outer_command_group_depth(+1)
+        try:
+            with _command_group(doc, "inner"):
+                pass
+            doc.BeginCommandGroup.assert_not_called()
+            doc.EndCommandGroup.assert_not_called()
+        finally:
+            outer_command_group_depth(-1)
+
+        with _command_group(doc, "outer"):
+            pass
+        doc.BeginCommandGroup.assert_called_once()
+        doc.EndCommandGroup.assert_called_once()
+
+    def test_set_rectangle_corners_self_heals_stale_optimization_readback(self):
+        from types import SimpleNamespace
+        from corelx.layout import set_rectangle_corners
+
+        app = MagicMock()
+        app.Optimization = True
+        doc = MagicMock()
+        app.ActiveDocument = doc
+        page = doc.ActivePage
+        page.Index = 1
+        page.LeftX = 0.0
+        page.TopY = 100.0
+        page.SizeWidth = 210.0
+        page.SizeHeight = 280.0
+
+        rect_obj = MagicMock()
+        rect_obj.MaxRadius = 10.0
+        rect_obj.CornerType = 0
+        # First read under Optimization=True returns stale 6.0; after Refresh() returns 7.0
+        refreshed = {"done": False}
+
+        def do_refresh():
+            refreshed["done"] = True
+
+        app.Refresh.side_effect = do_refresh
+
+        class FakeRect:
+            @property
+            def MaxRadius(self):
+                return 10.0
+
+            @property
+            def CornerType(self):
+                return self._ct
+
+            @CornerType.setter
+            def CornerType(self, v):
+                self._ct = v
+
+            @property
+            def RadiusUpperLeft(self):
+                return 7.0 if refreshed["done"] else 6.0
+
+            @RadiusUpperLeft.setter
+            def RadiusUpperLeft(self, v):
+                pass
+
+            @property
+            def RadiusUpperRight(self):
+                return 7.0 if refreshed["done"] else 6.0
+
+            @RadiusUpperRight.setter
+            def RadiusUpperRight(self, v):
+                pass
+
+            @property
+            def RadiusLowerRight(self):
+                return 7.0 if refreshed["done"] else 6.0
+
+            @RadiusLowerRight.setter
+            def RadiusLowerRight(self, v):
+                pass
+
+            @property
+            def RadiusLowerLeft(self):
+                return 7.0 if refreshed["done"] else 6.0
+
+            @RadiusLowerLeft.setter
+            def RadiusLowerLeft(self, v):
+                pass
+
+        shp = MagicMock()
+        shp.StaticID = 5
+        shp.Type = 1
+        shp.Locked = False
+        shp.Layer.Master = False
+        shp.Layer.IsSpecialLayer = False
+        shp.Layer.Visible = True
+        shp.Layer.Editable = True
+        shp.Layer.Name = "L1"
+        shp.Rectangle = FakeRect()
+        page.Shapes.FindShape.return_value = shp
+        doc.SelectionRange.Count = 1
+        doc.SelectionRange.Item.return_value = shp
+        doc._oleobj_ = app.ActiveDocument._oleobj_
+
+        ctx = SimpleNamespace(app=app, doc=doc)
+        a = SimpleNamespace(shape_id=5, style="round", radius_mm=7.0)
+        res = set_rectangle_corners(ctx, a)
+        self.assertEqual(res["radii_mm"], [7.0, 7.0, 7.0, 7.0])
+        self.assertTrue(refreshed["done"])
+        self.assertTrue(app.Optimization)  # restored cleanly
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """Bounded v26 vector operations on the active page of a guarded scratch document."""
 from math import isclose
 
-from .draw import bounds, check_size, items, find_top_level
+from .draw import batch_cache_put, bounds, check_size, items, find_top_level
 from .model import Cubic, Fault, RGBColor
 
 
@@ -185,6 +185,7 @@ def apply(draw, doc, op, a, s):
     if op == "create_ellipse":
         left, top = page.LeftX + a.x_mm, page.TopY - a.y_mm
         s = doc.ActiveLayer.CreateEllipse(left, top, left + a.width_mm, top - a.height_mm)
+        batch_cache_put(page, s)
         check_size(bounds(page, s), (a.x_mm, a.y_mm, a.width_mm, a.height_mm))
     elif op == "create_path":
         def xy(p):
@@ -198,9 +199,11 @@ def apply(draw, doc, op, a, s):
                 sub.AppendLineSegment(*xy(seg.end))
         sub.Closed = a.closed
         s = doc.ActiveLayer.CreateCurve(curve)
+        batch_cache_put(page, s)
     elif op in ("move_shape", "duplicate_shape", "rotate_shape"):
         if op == "duplicate_shape":
             s = s.Duplicate(0, 0)
+            batch_cache_put(page, s)
         elif op == "rotate_shape":
             s.RotationAngle = a.angle_deg
             if not isclose((s.RotationAngle - a.angle_deg + 180) % 360, 180, abs_tol=.01):

@@ -4,6 +4,7 @@ from .editing import column_geometry, envelope_points, inside, native_color, sha
 from .layout import row, shape
 from .model import Fault, PAGE_SHAPES
 from .tree import walk
+from .vectors import in_outer_command_group
 
 
 def set_frame_columns(c, a):
@@ -64,12 +65,14 @@ def set_drop_shadow(c, a):
     effect = sole_effect(s, 5)
     if effect is None and sum(1 for _ in walk(page.Shapes)) >= PAGE_SHAPES:
         raise Fault("LIMIT", "Page has reached its object limit.")
+    created_new = effect is None
     group_started = False
-    try:
-        c.doc.BeginCommandGroup("CorelX drop shadow")
-        group_started = True
-    except Exception:
-        pass
+    if not in_outer_command_group():
+        try:
+            c.doc.BeginCommandGroup("CorelX drop shadow")
+            group_started = True
+        except Exception:
+            pass
     try:
         change_shadow(c.app, s, effect, a)
         result = shadow_info(page, s.Effects.Item(1).DropShadow)
@@ -89,6 +92,12 @@ def set_drop_shadow(c, a):
                 pass
             try:
                 c.doc.Undo()
+            except Exception:
+                pass
+        elif created_new:
+            try:
+                if s.Effects.Count:
+                    s.Effects.Item(1).Clear()
             except Exception:
                 pass
         raise

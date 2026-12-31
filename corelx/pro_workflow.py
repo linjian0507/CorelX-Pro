@@ -3,9 +3,10 @@ import csv
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from uuid import uuid4
 
-from .draw import bounds, items
+from .draw import batch_cache_clear, batch_cache_set, bounds, items
 from .model import Fault
 from . import pro_edit
 
@@ -215,7 +216,10 @@ _FLUSH_BEFORE_OPS = {
     "preview_inline", "export_pdf", "export_svg", "publish_pdf",
     "batch_export", "undo_redo", "detach_document",
 }
-_NO_OPT_OPS = {"set_rectangle_corners"}
+_CACHE_INVALIDATING_OPS = {
+    "activate_page", "delete_shape", "delete_page", "delete_layer",
+    "group_shapes", "ungroup_shapes", "undo_redo", "boolean_shapes",
+}
 _NEW_DOC_OPS = {
     "create_document", "open_document", "open_template_copy",
     "attach_active_document", "attach_open_document",
@@ -255,17 +259,32 @@ def run_batch(service, a):
     results = []
     latest_rev = {}
     opt_state = {"active": False, "prev": False, "app": None}
+    t_total_0 = perf_counter()
+    flush_ms = 0.0
+    step_timings = []
+    by_op = {}
 
     def enter_tx():
         if has_tx and not service._batch_active:
             service._batch_active = True
+            batch_cache_set(True)
             _set_optimization(service, opt_state, True)
 
     def leave_tx(*, refresh_ui=True):
-        if has_tx:
+        nonlocal flush_ms
+        if has_tx and (service._batch_active or service._batch_dirty or service._batch_cmd_groups):
             service._batch_active = False
             _set_optimization(service, opt_state, False)
-            service.flush_batch(refresh_ui=refresh_ui)
+            t_fl = perf_counter()
+            try:
+                service.flush_batch(refresh_ui=refresh_ui)
+            finally:
+                flush_ms += (perf_counter() - t_fl) * 1000.0
+                batch_cache_set(False)
+        elif has_tx:
+            service._batch_active = False
+            _set_optimization(service, opt_state, False)
+            batch_cache_set(False)
 
     enter_tx()
     try:
@@ -280,19 +299,24 @@ def run_batch(service, a):
             if did and did in latest_rev:
                 if "revision" not in resolved_args or resolved_args.get("revision") is None:
                     resolved_args["revision"] = latest_rev[did]
-            paused_opt = False
-            if has_tx and step.op in _NO_OPT_OPS and opt_state["active"]:
-                _set_optimization(service, opt_state, False)
-                paused_opt = True
+            t_step = perf_counter()
             try:
                 out = service.execute(step.op, resolved_args)
             except Exception as exc:
                 msg = str(exc)
                 code = getattr(exc, "code", "FAILED")
                 raise Fault(code, f"run_batch failed at step {i} ({step.op}): {msg} (completed={len(results)})") from None
-            finally:
-                if paused_opt and service._batch_active:
-                    _set_optimization(service, opt_state, True)
+            step_ms = (perf_counter() - t_step) * 1000.0
+            step_timings.append({"step": i, "op": step.op, "ms": round(step_ms, 2)})
+            stat = by_op.setdefault(step.op, {"count": 0, "total_ms": 0.0, "max_ms": 0.0})
+            stat["count"] += 1
+            stat["total_ms"] += step_ms
+            if step_ms > stat["max_ms"]:
+                stat["max_ms"] = step_ms
+
+            if has_tx and step.op in _CACHE_INVALIDATING_OPS:
+                batch_cache_clear()
+
             results.append(out)
             if isinstance(out, dict) and "doc_id" in out and "revision" in out:
                 latest_rev[out["doc_id"]] = out["revision"]
@@ -308,6 +332,28 @@ def run_batch(service, a):
                             service._begin_batch_group(new_did, rec.doc)
                     if service._batch_active:
                         _set_optimization(service, opt_state, True)
-        return {"completed": len(results), "results": results, "revisions": latest_rev}
+        leave_tx(refresh_ui=True)
+        total_ms = (perf_counter() - t_total_0) * 1000.0
+        by_op_out = {
+            op_name: {
+                "count": st["count"],
+                "total_ms": round(st["total_ms"], 2),
+                "avg_ms": round(st["total_ms"] / st["count"], 2),
+                "max_ms": round(st["max_ms"], 2),
+            }
+            for op_name, st in sorted(by_op.items(), key=lambda kv: kv[1]["total_ms"], reverse=True)
+        }
+        slowest = sorted(step_timings, key=lambda x: x["ms"], reverse=True)[:10]
+        return {
+            "completed": len(results),
+            "results": results,
+            "revisions": latest_rev,
+            "timing": {
+                "total_ms": round(total_ms, 2),
+                "flush_ms": round(flush_ms, 2),
+                "by_op_ms": by_op_out,
+                "slowest": slowest,
+            },
+        }
     finally:
         leave_tx(refresh_ui=True)

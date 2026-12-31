@@ -293,13 +293,15 @@
 
 | 类别 | 实测结论 | 备注 / 解决方式 |
 | --- | :---: | --- |
-| 离线单元测试 | ✅ **216/216 通过** | 含 MCP / HTTP / JSON CLI / AXI 四端契约、事务批处理与排队超时防误停验证 |
+| 离线单元测试 | ✅ **219/219 通过** | 含 MCP / HTTP / JSON CLI / AXI 四端契约、批内 O(1) 缓存、嵌套命令组去重、圆角缓存自愈与排队超时防误停验证 |
 | 多版本连接 (`running_process_factory`) | ✅ 通过 | 支持 `CORELX_PROGID=CorelDRAW.Application.20` / `.24`，或默认自动附着 |
 | 快速字体枚举 (`list_fonts`) | ✅ **5.2 ms** | Windows GDI `EnumFontFamiliesExW` 提速约 **6,178 倍**（原 COM ~32 s） |
 | 附着/预检/解绑用户文档 | ✅ 通过 | 附着 2.26 s，退出（含 `--discard-tests`）**绝不关闭用户文档** |
 | 单段中文富文本 (`format_text_range`) | ✅ 通过 | 独立粗体字族勿额外传 `bold: true` |
 | 极速矢量批处理 (`create_shapes_batch`) | ✅ **1.82 s / 100 矩形** | v24 及以下自动切换 `layer.Import(path, 0, opts)` |
-| 多工具复合批处理 (`run_batch`) | ✅ **事务加速（上限 500 步）** | 批内自动开启 `Optimization=True`、单次 `BeginCommandGroup`/`EndCommandGroup`、去重 `guard()`/`baseline()`；在 `set_rectangle_corners` 期间自动短暂关闭优化规避 CDR 2018 缓存延迟回读 |
+| 多工具复合批处理 (`run_batch`) | ✅ **v2 事务引擎（上限 500 步）** | 批内自动开启 `Optimization=True`、外层单次命令组（跳过嵌套命令组）、去重 `guard()`/`baseline()`、**O(1) `StaticID` 形状缓存**，并返回 **`timing` 毫秒级耗时剖析**（`total_ms`/`flush_ms`/`by_op_ms`/`slowest`） |
+| 圆角矩形设置 (`set_rectangle_corners`) | ✅ **按需自愈刷新** | 仅在 `Optimization=True` 首次读到旧缓存半径时执行一次 `Refresh()` 校验并恢复优化模式，避免无谓全页重绘与误报 `GEOMETRY` |
+| 文本流与溢出检查 (`inspect_text_flow`) | ✅ **快速筛选** | 优先走 `FindShapes("", 6, True)` 仅遍历文本对象（跳过底图与矢量图标），不可用时无缝回退全树遍历 |
 | 零克隆实时阴影 (`set_drop_shadow`) | ✅ **0.02 s（`OPT=True`）** | 彻底消除整文档 `doc.Clone()`，改为命令组 + 越界 `Undo()` 回滚（原版叠加重绘可达 11.5 s/次）；对象上限放宽至 `PAGE_SHAPES` |
 | COM 忙重试与排队防误停 | ✅ 通过 | `RPC_E_CALL_REJECTED`/`RPC_E_SERVERCALL_RETRYLATER` 自动退避重试；`worker.py` 对 `run_batch` 动态扩容超时且排队取消不再误触发 `STOPPED` |
 | 矢量二维码/条码 (`generate_qrcode` / `barcode`) | ✅ 通过 | 纯矢量 SVG 导入，可任意缩放不失真 |

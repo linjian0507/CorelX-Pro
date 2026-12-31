@@ -4,7 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from PIL import Image, ImageOps
 
-from .draw import MM, bounds, items, check_size, preview_size, same, find_top_level
+from math import isclose
+
+from .draw import MM, batch_cache_put, bounds, items, check_size, preview_size, same, find_top_level
 from .editing import blend_info, inside, native_color, place, color_values
 from .model import Fault, PAGE_SHAPES
 from .tree import walk
@@ -77,6 +79,17 @@ def set_rectangle_corners(c, a):
         rect.RadiusLowerLeft = a.radius_mm
         rect = s.Rectangle
         radii = [rect.RadiusUpperLeft, rect.RadiusUpperRight, rect.RadiusLowerRight, rect.RadiusLowerLeft]
+        if (not all(isclose(r, a.radius_mm, abs_tol=0.02) for r in radii)
+                and getattr(c.app, "Optimization", False)):
+            c.app.Optimization = False
+            try:
+                refresh = getattr(c.app, "Refresh", None)
+                if refresh is not None:
+                    refresh()
+                rect = s.Rectangle
+                radii = [rect.RadiusUpperLeft, rect.RadiusUpperRight, rect.RadiusLowerRight, rect.RadiusLowerLeft]
+            finally:
+                c.app.Optimization = True
         check_size(radii, [a.radius_mm] * 4)
         if rect.CornerType != style:
             raise Fault("VERIFY", "Corel returned a different corner style.")
@@ -280,6 +293,7 @@ def create_paragraph(c, a):
     x, y = p.LeftX + a.x_mm, p.TopY - a.y_mm
     text = a.text.replace("\r\n", "\r").replace("\n", "\r")
     s = c.doc.ActiveLayer.CreateParagraphText(x, y, x + a.width_mm, y - a.height_mm, text)
+    batch_cache_put(p, s)
     return {**row(p, s), **typography(s, a)}
 
 

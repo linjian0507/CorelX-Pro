@@ -199,8 +199,25 @@ def _delete_quietly(obj, doc=None, was_dirty=None):
         _restore_dirty(doc, was_dirty)
 
 
+_OUTER_CMD_DEPTH = 0
+
+
+def outer_command_group_depth(delta=0):
+    """Track active outer batch command groups to avoid nested COM command groups."""
+    global _OUTER_CMD_DEPTH
+    _OUTER_CMD_DEPTH = max(0, _OUTER_CMD_DEPTH + delta)
+    return _OUTER_CMD_DEPTH
+
+
+def in_outer_command_group():
+    return _OUTER_CMD_DEPTH > 0
+
+
 @contextmanager
 def _command_group(doc, label):
+    if in_outer_command_group():
+        yield
+        return
     begin = getattr(doc, "BeginCommandGroup", None)
     end = getattr(doc, "EndCommandGroup", None)
     if begin is not None and end is not None:
