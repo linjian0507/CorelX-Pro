@@ -31,7 +31,8 @@ def load_shapes(args, assets):
 
 
 def preflight(shapes, width, height, existing):
-    if existing + len(shapes) > PAGE_SHAPES:
+    shadow_count = sum(1 for s in shapes if getattr(s, "shadow", None) is not None)
+    if existing + len(shapes) + shadow_count > PAGE_SHAPES:
         raise Fault("LIMIT", "Batch exceeds the 5,000 top-level shapes per page limit.")
     page = SimpleNamespace(SizeWidth=width, SizeHeight=height)
     for i, shape in enumerate(shapes):
@@ -199,8 +200,14 @@ def import_shapes(draw, doc, shapes, root, return_ids, layer):
             if return_ids:
                 ids.append(native.StaticID)
     anchor.Delete()
-    if layer.Shapes.Count != count + len(shapes):
-        raise Fault("VERIFY", "Corel did not create the expected number of top-level shapes.")
+    shadow_count = sum(1 for s in shapes if getattr(s, "shadow", None) is not None)
+    expected_counts = {count + len(shapes), count + len(shapes) + shadow_count}
+    if layer.Shapes.Count not in expected_counts:
+        raise Fault(
+            "VERIFY",
+            f"Corel created {layer.Shapes.Count - count} top-level shapes "
+            f"(expected {len(shapes)} or {len(shapes) + shadow_count} with shadows).",
+        )
     result = dict(created_count=len(shapes), error_count=0, errors=[], layer_name=layer.Name)
     if return_ids:
         result["shape_ids"] = ids
@@ -223,7 +230,8 @@ def create(service, record, a):
             doc.BeginCommandGroup(a.label)
         try:
             result = import_shapes(draw, doc, shapes, record.files.root, a.return_ids, layer)
-        except Exception:
+        except Exception as exc:
+            reason = f"{exc.code}: {exc}" if isinstance(exc, Fault) else f"{type(exc).__name__}: {str(exc)[:180]}"
             if not in_outer_tx:
                 # Close our group before Undo. Never undo an earlier user command.
                 doc.EndCommandGroup()
@@ -232,8 +240,8 @@ def create(service, record, a):
                 if same(app.ActiveDocument, doc) and Draw.matches_snapshot(record.state, draw.snapshot(doc)):
                     doc.Dirty = False
                     record.blocked = False
-                    raise Fault("BATCH_FAILED", "Batch failed. Original document state verified; zero shapes committed.") from None
-            raise Fault("BATCH_UNKNOWN", "Batch failed. Document locked for inspection; do not retry.") from None
+                    raise Fault("BATCH_FAILED", f"Batch failed ({reason}). Original document state verified; zero shapes committed.") from None
+            raise Fault("BATCH_UNKNOWN", f"Batch failed ({reason}). Document locked for inspection; do not retry.") from None
         else:
             if not in_outer_tx:
                 doc.EndCommandGroup()

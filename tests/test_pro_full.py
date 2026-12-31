@@ -467,6 +467,167 @@ class ProFullTests(unittest.TestCase):
         self.assertEqual(out["opacity"], 22)
         self.assertNotIn("shadow_bounds_mm", out)
 
+    def test_v3_batch_shadow_groups_counted_in_verify_and_preflight(self):
+        import tempfile
+        from types import SimpleNamespace
+        from corelx import batch
+        from corelx.model import Fault, validate
+
+        payload = validate("create_shapes_batch", {
+            "doc_id": "a" * 32,
+            "revision": 0,
+            "return_ids": False,
+            "shapes": [
+                {
+                    "type": "rect",
+                    "name": "PlainBox",
+                    "x_mm": 10, "y_mm": 10, "width_mm": 20, "height_mm": 10,
+                    "fill": {"color": {"r": 255, "g": 255, "b": 255}},
+                },
+                {
+                    "type": "rect",
+                    "name": "ShadowBox",
+                    "x_mm": 40, "y_mm": 10, "width_mm": 20, "height_mm": 10,
+                    "fill": {"color": {"r": 20, "g": 106, "b": 22}},
+                    "shadow": {
+                        "offset_x_mm": 0, "offset_y_mm": 1.0,
+                        "opacity": 20, "feather": 8,
+                        "color": {"r": 12, "g": 60, "b": 16},
+                    },
+                },
+            ],
+        }, True)
+
+        # Preflight counts extra top-level shadow groups toward PAGE_SHAPES limit
+        with self.assertRaises(Fault) as ctx:
+            batch.preflight(payload.shapes, 210, 280, 4998)
+        self.assertEqual(ctx.exception.code, "LIMIT")
+
+        class FakeShape:
+            def __init__(self, name, sid, layer, typ=1):
+                self.Name = name
+                self.StaticID = sid
+                self.Layer = layer
+                self.Type = typ
+                self.LeftX = 0.0
+                self.TopY = 280.0
+                self.shadow_created = False
+
+            def Delete(self):
+                self.Layer._shapes.remove(self)
+
+            def CreateDropShadow(self, *args):
+                self.shadow_created = True
+                # Real CorelDRAW 2018 inserts a top-level shadow group (type=16)
+                self.Layer._shapes.append(FakeShape("", 900 + self.StaticID, self.Layer, typ=16))
+
+        class FakeShapes:
+            def __init__(self, items):
+                self._items = items
+
+            @property
+            def Count(self):
+                return len(self._items)
+
+            @property
+            def First(self):
+                return self._items[0]
+
+            @property
+            def Last(self):
+                return self._items[-1]
+
+            def Item(self, idx):
+                return self._items[idx - 1]
+
+        class FakeGroup:
+            def __init__(self, layer, members):
+                self.Type = 7
+                self._layer = layer
+                self._members = members
+                self.Shapes = FakeShapes(members)
+
+            def Move(self, dx, dy):
+                pass
+
+            def UngroupEx(self):
+                self._layer._shapes.remove(self)
+                self._layer._shapes.extend(self._members)
+                return FakeShapes(list(self._members))
+
+        class FakeLayer:
+            def __init__(self):
+                self.Name = "02_Cards"
+                self._shapes = []
+
+            @property
+            def Shapes(self):
+                return FakeShapes(self._shapes)
+
+            def Import(self, path, flt, opts):
+                import xml.etree.ElementTree as ET
+                root = ET.parse(path).getroot()
+                # Corel orders group children in reverse SVG order; anchor sits at Last
+                children = []
+                for idx, el in enumerate(reversed(list(root)), 1):
+                    children.append(FakeShape(el.attrib.get("id", ""), idx, self))
+                self._shapes.insert(0, FakeGroup(self, children))
+
+        app = MagicMock()
+        app.VersionMajor = 20
+        app.CreateStructImportOptions.return_value = object()
+        page = SimpleNamespace(Index=1, SizeWidth=210.0, SizeHeight=280.0, LeftX=0.0, TopY=280.0)
+        doc = SimpleNamespace(ActivePage=page)
+        draw = SimpleNamespace(app=app)
+        layer = FakeLayer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from pathlib import Path
+            res = batch.import_shapes(draw, doc, payload.shapes, Path(tmp), False, layer)
+
+        self.assertEqual(res["created_count"], 2)
+        self.assertEqual(res["error_count"], 0)
+        # 2 shapes + 1 top-level shadow group remain after anchor deletion
+        self.assertEqual(layer.Shapes.Count, 3)
+
+    def test_v3_batch_create_surfaces_failure_reason(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from corelx import batch
+        from corelx.model import Fault, validate
+
+        app = Mock()
+        app.Optimization = False
+        doc = Mock()
+        app.ActiveDocument = doc
+        page = doc.ActivePage
+        page.Shapes.Count = 0
+        page.SizeWidth = 210.0
+        page.SizeHeight = 280.0
+        draw = Mock(app=app)
+        service = SimpleNamespace(draw=draw, assets=Mock(), finish=Mock(), _batch_active=True)
+        record = SimpleNamespace(doc=doc, blocked=False, state=("baseline",), files=SimpleNamespace(root="test-output"))
+        a = validate("create_shapes_batch", {
+            "doc_id": "a" * 32,
+            "revision": 0,
+            "shapes": [{"type": "rect", "x_mm": 1, "y_mm": 1, "width_mm": 10, "height_mm": 10}],
+        }, True)
+
+        with patch("corelx.batch.import_shapes", side_effect=Fault("VERIFY", "Corel created 3 top-level shapes (expected 2).")):
+            with self.assertRaises(Fault) as ctx:
+                batch.create(service, record, a)
+        self.assertEqual(ctx.exception.code, "BATCH_UNKNOWN")
+        self.assertIn("VERIFY", str(ctx.exception))
+        self.assertIn("Corel created 3 top-level shapes", str(ctx.exception))
+        self.assertTrue(record.blocked)
+
+        record.blocked = False
+        with patch("corelx.batch.import_shapes", side_effect=RuntimeError("COM boom")):
+            with self.assertRaises(Fault) as ctx2:
+                batch.create(service, record, a)
+        self.assertEqual(ctx2.exception.code, "BATCH_UNKNOWN")
+        self.assertIn("RuntimeError: COM boom", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
