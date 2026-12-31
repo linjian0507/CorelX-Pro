@@ -180,9 +180,14 @@ def import_local_file(app, doc, path_str, x_mm=None, y_mm=None, width_mm=None, h
         if not matches:
             raise Fault("NOT_FOUND", f"Layer not found: {layer_name}")
         layer = matches[0]
+    from .vectors import in_outer_command_group
+
     layer.Activate()
     doc.ClearSelection()
-    doc.BeginCommandGroup("CorelX-Pro: import_file")
+    group_started = False
+    if not in_outer_command_group():
+        doc.BeginCommandGroup("CorelX-Pro: import_file")
+        group_started = True
     try:
         opts = app.CreateStructImportOptions()
         if int(app.VersionMajor) >= 25:
@@ -216,7 +221,8 @@ def import_local_file(app, doc, path_str, x_mm=None, y_mm=None, width_mm=None, h
             ty = float(y_mm) if y_mm is not None else cur_y
             sel.Move(tx - cur_x, cur_y - ty)
     finally:
-        doc.EndCommandGroup()
+        if group_started:
+            doc.EndCommandGroup()
     placed = [
         {"shape_id": int(s.StaticID), "type": int(s.Type), "name": str(s.Name or ""), "bounds_mm": bounds(page, s)}
         for s in shapes
@@ -482,8 +488,8 @@ def zoom_view(app, doc, a):
     elif a.target == "percent":
         if a.percent is None:
             raise Fault("INVALID", "target='percent' requires percent.")
-        view.Zoom = float(a.percent) / 100.0
-    return {"target": a.target, "zoom_percent": round(float(view.Zoom) * 100.0, 2)}
+        view.Zoom = float(a.percent)
+    return {"target": a.target, "zoom_percent": round(float(view.Zoom), 2)}
 
 
 def replace_text(doc, a):

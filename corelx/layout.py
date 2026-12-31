@@ -290,45 +290,50 @@ def create_paragraph(c, a):
     """Create a paragraph text frame with explicit typography, optional inline styling/ranges, and report overflow."""
     from . import editing
     from .text_ops import _utf16_slice
-    from .vectors import mm_to_doc
+    from .vectors import in_outer_command_group, mm_to_doc
 
     p = c.doc.ActivePage
     inside(p, a.x_mm, a.y_mm, a.width_mm, a.height_mm)
     x, y = p.LeftX + a.x_mm, p.TopY - a.y_mm
     text = a.text.replace("\r\n", "\r").replace("\n", "\r")
-    s = c.doc.ActiveLayer.CreateParagraphText(x, y, x + a.width_mm, y - a.height_mm, text)
+    layer = c.doc.ActiveLayer
+    s = layer.CreateParagraphText(x, y, x + a.width_mm, y - a.height_mm, text)
     batch_cache_put(p, s)
-    info = typography(s, a)
+    in_batch = in_outer_command_group()
     story = s.Text.Story
-    has_extra = False
+    align_code = {"left": 1, "right": 2, "center": 3, "justify": 4}[a.alignment]
+    story.Font = a.font
+    story.Size = a.size_pt
+    if a.bold or not in_batch:
+        story.Bold = a.bold
+    if a.italic or not in_batch:
+        story.Italic = a.italic
+    story.Alignment = align_code
+    observed_font = story.Font
+    if observed_font.casefold() != a.font.casefold():
+        raise Fault("FONT", "Corel substituted a different font.")
     if getattr(a, "fill", None) is not None:
         editing.set_fill(c.app, s, a.fill)
-        has_extra = True
     if getattr(a, "outline", None) is not None:
         editing.set_outline(s, a.outline.color, a.outline.width_mm)
-        has_extra = True
     va = getattr(a, "vertical_alignment", None)
     if va is not None:
         s.Text.Frame.VerticalAlignment = {"top": 0, "center": 1, "bottom": 2, "full": 3}[va]
-        has_extra = True
     ls = getattr(a, "line_spacing", None)
     if ls is not None:
         ls_type = {"percent_char_height": 0, "pt": 1, "percent_point_size": 2}[
             getattr(a, "line_spacing_type", None) or "percent_point_size"
         ]
         story.SetLineSpacing(ls_type, float(ls), -1.0, -1.0)
-        has_extra = True
     fli = getattr(a, "first_line_indent_mm", None)
     if fli is not None:
         story.FirstLineIndent = mm_to_doc(c.doc, fli)
-        has_extra = True
     cs = getattr(a, "char_spacing", None)
     if cs is not None:
         story.CharSpacing = float(cs)
-        has_extra = True
     ranges = getattr(a, "ranges", None)
     if ranges:
-        raw_story = story.Text
+        raw_story = text if in_batch else story.Text
         for r in ranges:
             u16_s, u16_e, expected = _utf16_slice(raw_story, r.start, r.end)
             span = s.Text.Range(u16_s, u16_e)
@@ -346,10 +351,33 @@ def create_paragraph(c, a):
                 span.CharSpacing = float(r.char_spacing)
             if r.fill is not None:
                 span.Fill.ApplyUniformFill(native_color(c.app, r.fill))
-        has_extra = True
-    if has_extra:
-        info["overflow"] = bool(s.Text.Overflow) if not s.Text.IsArtisticText else False
-    return {**row(p, s), **info}
+    if getattr(a, "defer_overflow_check", False):
+        overflow = False
+    else:
+        overflow = bool(s.Text.Overflow) if (in_batch or not s.Text.IsArtisticText) else False
+    if in_batch:
+        return {
+            "shape_id": s.StaticID,
+            "type": 6,
+            "name": "",
+            "layer": layer.Name,
+            "bounds_mm": (a.x_mm, a.y_mm, a.width_mm, a.height_mm),
+            "font": observed_font,
+            "size_pt": a.size_pt,
+            "bold": a.bold,
+            "italic": a.italic,
+            "alignment": align_code,
+            "overflow": overflow,
+        }
+    return {
+        **row(p, s),
+        "font": observed_font,
+        "size_pt": story.Size,
+        "bold": bool(story.Bold),
+        "italic": bool(story.Italic),
+        "alignment": story.Alignment,
+        "overflow": overflow,
+    }
 
 
 def format_text(c, a):

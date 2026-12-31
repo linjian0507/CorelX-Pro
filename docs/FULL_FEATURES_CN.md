@@ -60,7 +60,7 @@
 | `create_shapes_batch` | 写入 | `doc_id`, `revision` | Create up to 5000 styled shapes in one undo group on an owned page. Supply shapes or an approved JSON asset ID. |
 | `import_asset` | 写入 | `width_mm`, `height_mm`, `doc_id`, `revision`, `x_mm`, `y_mm`, `asset` | Embed a locally approved PNG or restricted SVG by asset ID into the given box. |
 | `import_file` | 写入 | `doc_id`, `revision`, `path` | Import a local image/SVG/AI/DXF/EPS/PDF file by absolute path with optional placement and sizing in mm. |
-| `run_batch` | 写入 | `steps` | Execute multiple CorelX-Pro tools sequentially in one request with $prev.key / $0.key reference chaining and auto revision tracking. |
+| `run_batch` | 写入 | `steps` 或 `steps_file` | Execute multiple CorelX-Pro tools sequentially in one request (inline steps or local steps_file JSON) with $prev.key / $0.key reference chaining and auto revision tracking. |
 
 ### 4. 对象选择、变换、排列与删除（22 个）
 
@@ -293,16 +293,16 @@
 
 | 类别 | 实测结论 | 备注 / 解决方式 |
 | --- | :---: | --- |
-| 离线单元测试 | ✅ **223/223 通过** | 含 MCP / HTTP / JSON CLI / AXI 四端契约、v3 复合批量样式、复合富文本段落、批内轻量回读与排队超时防误停验证 |
+| 离线单元测试 | ✅ **229/229 通过** | 含 MCP / HTTP / JSON CLI / AXI 四端契约、v4 `steps_file` 与连续收尾零重复 flush、`defer_overflow_check`、溢出早退、`zoom_view` 百分比单位、v3 复合批量样式（含阴影组计数与失败透出）及排队超时防误停验证 |
 | 多版本连接 (`running_process_factory`) | ✅ 通过 | 支持 `CORELX_PROGID=CorelDRAW.Application.20` / `.24`，或默认自动附着 |
 | 快速字体枚举 (`list_fonts`) | ✅ **5.2 ms** | Windows GDI `EnumFontFamiliesExW` 提速约 **6,178 倍**（原 COM ~32 s） |
 | 附着/预检/解绑用户文档 | ✅ 通过 | 附着 2.26 s，退出（含 `--discard-tests`）**绝不关闭用户文档** |
 | 单段中文富文本 (`format_text_range`) | ✅ 通过 | 独立粗体字族勿额外传 `bold: true` |
-| 极速矢量批处理 (`create_shapes_batch`) | ✅ **v3 复合样式** | 原生支持 `gradient`/`stops`、`transparency`、`shadow` 与圆角一次导入，批内免嵌套命令组与刷新 |
-| 复合段落创建 (`create_paragraph`) | ✅ **v3 一锤定音** | 支持可选 `fill`/`outline`/`vertical_alignment`/`line_spacing`/`first_line_indent_mm`/`char_spacing`/`ranges`，富文本段落从 4~6 步压成 1 步 |
-| 多工具复合批处理 (`run_batch`) | ✅ **v3 事务引擎（上限 500 步）** | 批内 `Optimization=True`、外层单次命令组、O(1) 形状缓存、轻量回读（阴影/填色/描边/移动跳过强制重绘）、跳过 `detach_document` 等无 `revision` 工具注入，并返回 **`timing` 毫秒级耗时剖析** |
+| 极速矢量批处理 (`create_shapes_batch`) | ✅ **v3 复合样式** | 原生支持 `gradient`/`stops`、`transparency`、`shadow` 与圆角一次导入，计入顶层阴影组数量并在异常时透出摘要；CDR 2018 实测 **71 个复合图形仅 `11.13 s`** |
+| 复合段落创建 (`create_paragraph`) | ✅ **v4 极速路径** | 支持 `fill`/`outline`/`vertical_alignment`/`line_spacing`/`first_line_indent_mm`/`char_spacing`/`ranges`/`defer_overflow_check`；消除双倍 `Overflow` 读取，批内跳过默认 `Bold`/`Italic=False` 写入与 `story.Text`/`row()` 回读 |
+| 多工具复合批处理 (`run_batch`) | ✅ **v4 事务引擎（上限 500 步）** | 支持内联 `steps` 或本地 **`steps_file` JSON**；连续收尾（`save`/`export`/`zoom`/`detach`）仅做 **1 次** `flush_batch`；批内 `Optimization=True`、外层单次命令组、O(1) 缓存、轻量回读与毫秒级 `timing`。CDR 2018 v3 实测整张传单纯引擎 **`87.06 s`** / CPU `98.20 s` |
 | 圆角矩形设置 (`set_rectangle_corners`) | ✅ **按需自愈刷新** | 仅在 `Optimization=True` 首次读到旧缓存半径时执行一次 `Refresh()` 校验并恢复优化模式，避免无谓全页重绘与误报 `GEOMETRY` |
-| 文本流与溢出检查 (`inspect_text_flow`) | ✅ **快速筛选** | 优先走 `FindShapes("", 6, True)` 仅遍历文本对象（跳过底图与矢量图标），不可用时无缝回退全树遍历 |
+| 文本流与溢出检查 (`inspect_text_flow`) | ✅ **v4 前置早退** | 优先走 `FindShapes("", 6, True)` 且 `overflow_only=True` 时先判断 `IsArtisticText`/`Overflow`，未溢出帧跳过 `Story.Length`/`Frame.Range`/`Layer.Name` 高开销读取 |
 | 零克隆实时阴影 (`set_drop_shadow`) | ✅ **0.02 s（`OPT=True`）** | 彻底消除整文档 `doc.Clone()`，改为命令组 + 越界 `Undo()` 回滚（原版叠加重绘可达 11.5 s/次）；对象上限放宽至 `PAGE_SHAPES` |
 | COM 忙重试与排队防误停 | ✅ 通过 | `RPC_E_CALL_REJECTED`/`RPC_E_SERVERCALL_RETRYLATER` 自动退避重试；`worker.py` 对 `run_batch` 动态扩容超时且排队取消不再误触发 `STOPPED` |
 | 矢量二维码/条码 (`generate_qrcode` / `barcode`) | ✅ 通过 | 纯矢量 SVG 导入，可任意缩放不失真 |

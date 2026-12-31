@@ -194,6 +194,10 @@ def inspect_text_flow(c, a):
         source = fast if fast is not None else shape_records(c, a)
         for record in source:
             if record[3] == 6:
+                if a.overflow_only:
+                    t = record[1].Text
+                    if bool(t.IsArtisticText) or not bool(t.Overflow):
+                        continue
                 row = text_flow_row(record)
                 if not a.overflow_only or row["overflow"]:
                     yield row

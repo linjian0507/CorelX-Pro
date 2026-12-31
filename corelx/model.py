@@ -438,6 +438,7 @@ class Paragraph(Rect, Typography):
     first_line_indent_mm: float | None = Field(default=None, ge=-500, le=500)
     char_spacing: float | None = Field(default=None, ge=-50, le=200)
     ranges: list[InlineTextRange] | None = Field(default=None, max_length=64)
+    defer_overflow_check: bool = False
 
 
 class NodeEdit(ObjectTarget, Point):
@@ -1616,7 +1617,14 @@ class BatchStep(Args):
 
 
 class RunBatch(Args):
-    steps: list[BatchStep] = Field(min_length=1, max_length=500)
+    steps: list[BatchStep] | None = Field(default=None, min_length=1, max_length=500)
+    steps_file: str | None = Field(default=None, min_length=1, max_length=1024)
+
+    @model_validator(mode="after")
+    def _one_of_steps_or_file(self):
+        if (self.steps is None) == (self.steps_file is None):
+            raise ValueError("Provide exactly one of 'steps' or 'steps_file'.")
+        return self
 
 
 PRO_MODELS = {

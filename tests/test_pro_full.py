@@ -628,6 +628,269 @@ class ProFullTests(unittest.TestCase):
         self.assertEqual(ctx2.exception.code, "BATCH_UNKNOWN")
         self.assertIn("RuntimeError: COM boom", str(ctx2.exception))
 
+    def test_v4_run_batch_steps_file_and_no_redundant_tail_flush(self):
+        import json
+        from pathlib import Path
+        from corelx.service import TestDocument
+        from corelx.storage import Storage
+
+        # Mutual exclusivity validation
+        with self.assertRaises(Fault):
+            validate("run_batch", {}, True)
+        with self.assertRaises(Fault):
+            validate("run_batch", {
+                "steps": [{"op": "health", "args": {}}],
+                "steps_file": "C:\\tmp\\a.json",
+            }, True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            did = "e" * 32
+            flush_calls = []
+
+            class FakeSvc:
+                def __init__(self):
+                    self._batch_active = False
+                    self._batch_dirty = set()
+                    self._batch_cmd_groups = {}
+                    self.documents = {did: TestDocument(MagicMock(), ("s",), Storage(tmp), revision=0, attached=True)}
+                    self.adapter = MagicMock()
+                    self.adapter.app.Optimization = False
+
+                def flush_batch(self, *, refresh_ui=True):
+                    flush_calls.append(refresh_ui)
+                    self._batch_dirty.clear()
+                    self._batch_cmd_groups.clear()
+
+                def execute(self, op, args):
+                    if op == "create_layer":
+                        self._batch_dirty.add(did)
+                        return {"name": args["name"], "doc_id": did, "revision": 1}
+                    if op == "save_attached_document":
+                        return {"saved": True, "doc_id": did, "revision": 2}
+                    if op == "export_file":
+                        return {"path": args["path"], "doc_id": did, "revision": 3}
+                    if op == "zoom_view":
+                        return {"target": args["target"], "zoom_percent": 75.0, "doc_id": did, "revision": 4}
+                    if op == "detach_document":
+                        return {"detached": True, "doc_id": did}
+                    return {"ok": True}
+
+            steps_list = [
+                {"op": "create_layer", "args": {"doc_id": did, "revision": 0, "name": "L1"}},
+                {"op": "save_attached_document", "args": {"doc_id": did, "destination_path": "a.cdr"}},
+                {"op": "export_file", "args": {"doc_id": did, "path": "a.png", "format": "png"}},
+                {"op": "zoom_view", "args": {"doc_id": did, "target": "page"}},
+                {"op": "detach_document", "args": {"doc_id": did}},
+            ]
+
+            p_arr = Path(tmp) / "steps_arr.json"
+            p_arr.write_text(json.dumps(steps_list), encoding="utf-8")
+            svc1 = FakeSvc()
+            a1 = validate("run_batch", {"steps_file": str(p_arr)}, True)
+            r1 = run_batch(svc1, a1)
+            self.assertEqual(r1["completed"], 5)
+            # Continuous tail ops (save -> export -> zoom -> detach) flush only once!
+            self.assertEqual(len(flush_calls), 1)
+
+            flush_calls.clear()
+            p_obj = Path(tmp) / "steps_obj.json"
+            p_obj.write_text(json.dumps({"steps": steps_list}), encoding="utf-8")
+            svc2 = FakeSvc()
+            a2 = validate("run_batch", {"steps_file": str(p_obj)}, True)
+            r2 = run_batch(svc2, a2)
+            self.assertEqual(r2["completed"], 5)
+            self.assertEqual(len(flush_calls), 1)
+
+    def test_v4_create_paragraph_single_overflow_and_defer_in_batch(self):
+        from types import SimpleNamespace
+        from corelx.layout import create_paragraph
+        from corelx.model import RGBColor
+        from corelx.vectors import outer_command_group_depth
+
+        def make_fake_doc():
+            counts = {"overflow": 0, "bold_writes": 0, "italic_writes": 0, "story_text_reads": 0}
+
+            class FakeStory:
+                def __init__(self):
+                    self.Font = "Source Han Sans"
+                    self.Size = 10.0
+                    self._bold = False
+                    self._italic = False
+                    self.Alignment = 1
+                    self.FirstLineIndent = 0.0
+                    self.CharSpacing = 0.0
+
+                @property
+                def Text(self):
+                    counts["story_text_reads"] += 1
+                    return "hello 123 world"
+
+                @property
+                def Bold(self):
+                    return self._bold
+
+                @Bold.setter
+                def Bold(self, v):
+                    counts["bold_writes"] += 1
+                    self._bold = v
+
+                @property
+                def Italic(self):
+                    return self._italic
+
+                @Italic.setter
+                def Italic(self, v):
+                    counts["italic_writes"] += 1
+                    self._italic = v
+
+                def SetLineSpacing(self, *args):
+                    pass
+
+            class FakeText:
+                def __init__(self):
+                    self.Story = FakeStory()
+                    self.IsArtisticText = False
+                    self.Frame = SimpleNamespace(VerticalAlignment=0)
+
+                @property
+                def Overflow(self):
+                    counts["overflow"] += 1
+                    return False
+
+                def Range(self, s, e):
+                    span = MagicMock()
+                    span.Text = "hello 123 world"[s:e]
+                    return span
+
+            shp = MagicMock()
+            shp.StaticID = 42
+            shp.Type = 6
+            shp.Name = ""
+            shp.LeftX = 10.0
+            shp.TopY = 270.0
+            shp.SizeWidth = 80.0
+            shp.SizeHeight = 20.0
+            shp.Layer.Name = "03_Text"
+            shp.Text = FakeText()
+
+            page = MagicMock()
+            page.Index = 1
+            page.LeftX = 0.0
+            page.TopY = 280.0
+            page.SizeWidth = 210.0
+            page.SizeHeight = 280.0
+
+            layer = MagicMock()
+            layer.Name = "03_Text"
+            layer.CreateParagraphText.return_value = shp
+
+            doc = MagicMock()
+            doc.ActivePage = page
+            doc.ActiveLayer = layer
+            doc.Unit = 3
+            return SimpleNamespace(app=MagicMock(), doc=doc), counts
+
+        # Case 1: defer_overflow_check=False inside outer batch -> reads Overflow ONLY ONCE, skips Bold/Italic=False & Story.Text
+        ctx1, c1 = make_fake_doc()
+        a1 = validate("create_paragraph", {
+            "doc_id": "a" * 32, "revision": 0,
+            "x_mm": 10, "y_mm": 10, "width_mm": 80, "height_mm": 20,
+            "text": "hello 123 world", "font": "Source Han Sans", "size_pt": 10,
+            "bold": False, "italic": False, "alignment": "left",
+            "fill": {"r": 10, "g": 20, "b": 30},
+            "line_spacing": 130, "line_spacing_type": "percent_point_size",
+            "ranges": [{"start": 6, "end": 9, "size_pt": 12, "fill": {"r": 20, "g": 100, "b": 30}}],
+            "defer_overflow_check": False,
+        }, True)
+        outer_command_group_depth(+1)
+        try:
+            res1 = create_paragraph(ctx1, a1)
+        finally:
+            outer_command_group_depth(-1)
+        self.assertEqual(c1["overflow"], 1)
+        self.assertEqual(c1["bold_writes"], 0)
+        self.assertEqual(c1["italic_writes"], 0)
+        self.assertEqual(c1["story_text_reads"], 0)
+        self.assertEqual(res1["shape_id"], 42)
+        self.assertEqual(res1["layer"], "03_Text")
+
+        # Case 2: defer_overflow_check=True -> 0 Overflow reads
+        ctx2, c2 = make_fake_doc()
+        a2 = validate("create_paragraph", {
+            "doc_id": "a" * 32, "revision": 0,
+            "x_mm": 10, "y_mm": 10, "width_mm": 80, "height_mm": 20,
+            "text": "hello 123 world", "font": "Source Han Sans", "size_pt": 10,
+            "bold": False, "italic": False, "alignment": "left",
+            "defer_overflow_check": True,
+        }, True)
+        outer_command_group_depth(+1)
+        try:
+            res2 = create_paragraph(ctx2, a2)
+        finally:
+            outer_command_group_depth(-1)
+        self.assertEqual(c2["overflow"], 0)
+        self.assertFalse(res2["overflow"])
+
+    def test_v4_inspect_text_flow_overflow_only_fast_skip(self):
+        from types import SimpleNamespace
+        from corelx.diagnostics import inspect_text_flow
+
+        class PoisonStory:
+            @property
+            def Length(self):
+                raise AssertionError("Story.Length must not be accessed for non-overflowing frames")
+
+        class PoisonLayer:
+            @property
+            def Name(self):
+                raise AssertionError("Layer.Name must not be accessed for non-overflowing frames")
+
+        ok_frame = SimpleNamespace(
+            StaticID=1, Type=6, Name="OK", Layer=PoisonLayer(), ParentGroup=None,
+            Text=SimpleNamespace(IsArtisticText=False, Overflow=False, Story=PoisonStory()),
+        )
+        ov_frame_obj = SimpleNamespace(Index=1, Previous=None, Next=None, Range=SimpleNamespace(Length=5))
+        ov_shape = SimpleNamespace(
+            StaticID=2, Type=6, Name="OV", Layer=SimpleNamespace(Name="L1"), ParentGroup=None,
+            Text=SimpleNamespace(
+                IsArtisticText=False, Overflow=True,
+                Story=SimpleNamespace(Length=20),
+                Frame=ov_frame_obj,
+                Frames=SimpleNamespace(Count=1),
+            ),
+        )
+        ov_frame_obj.FrameShape = ov_shape
+
+        class FakeFound:
+            def __init__(self, items):
+                self._items = items
+                self.Count = len(items)
+
+            def Item(self, idx):
+                return self._items[idx - 1]
+
+        page = SimpleNamespace(
+            Index=1,
+            Shapes=SimpleNamespace(FindShapes=lambda *args: FakeFound([ok_frame, ov_shape])),
+        )
+        doc = SimpleNamespace(Pages=SimpleNamespace(Count=1, Item=lambda i: page), ActivePage=page)
+        a = SimpleNamespace(page=None, overflow_only=True, offset=0, limit=100)
+        res = inspect_text_flow(SimpleNamespace(doc=doc), a)
+        self.assertEqual([x["shape_id"] for x in res["items"]], [2])
+        self.assertEqual([x["shape_id"] for x in res["overflow_frames"]], [2])
+
+    def test_v4_zoom_view_percentage_units(self):
+        from types import SimpleNamespace
+        from corelx.pro_edit import zoom_view
+
+        view = SimpleNamespace(Zoom=74.74, ToFitPage=lambda: None, ToFitAllObjects=lambda: None, ToFitSelection=lambda: None)
+        doc = SimpleNamespace(ActiveWindow=SimpleNamespace(ActiveView=view))
+        r_page = zoom_view(None, doc, SimpleNamespace(target="page", percent=None))
+        self.assertEqual(r_page["zoom_percent"], 74.74)
+        r_pct = zoom_view(None, doc, SimpleNamespace(target="percent", percent=150.0))
+        self.assertEqual(view.Zoom, 150.0)
+        self.assertEqual(r_pct["zoom_percent"], 150.0)
+
 
 if __name__ == "__main__":
     unittest.main()

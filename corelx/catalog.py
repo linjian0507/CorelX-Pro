@@ -62,7 +62,7 @@ DESCRIPTIONS = {
     "generate_qrcode": "Generate a vector SVG QR code (via segno) and place it accurately at (x_mm, y_mm, size_mm).",
     "generate_barcode": "Generate a vector SVG barcode (via python-barcode: code128/ean13/code39 etc.) and place it accurately in mm.",
     "batch_merge_data": "Merge rows from a local .csv/.xlsx table into a template .cdr replacing {{field}} placeholders and export cdr/png/jpg/pdf/svg.",
-    "run_batch": "Execute multiple CorelX-Pro tools sequentially in one request with $prev.key / $0.key reference chaining and auto revision tracking.",
+    "run_batch": "Execute multiple CorelX-Pro tools sequentially in one request (inline steps or local steps_file JSON) with $prev.key / $0.key reference chaining and auto revision tracking.",
 }
 DESCRIPTIONS.update(ADVANCED_DESCRIPTIONS)
 

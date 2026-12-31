@@ -1,14 +1,20 @@
 """CorelX-Pro Group C: QR/Barcode, Excel/CSV table reading & data merge, semantic page diff, and multi-tool run_batch."""
 import csv
+import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from uuid import uuid4
 
+from pydantic import TypeAdapter, ValidationError
+
 from .draw import batch_cache_clear, batch_cache_set, bounds, items
-from .model import Fault
+from .model import BatchStep, Fault
 from . import pro_edit
+
+
+_BATCH_STEPS_ADAPTER = TypeAdapter(list[BatchStep])
 
 
 _PAGE_SNAPSHOTS = {}
@@ -216,6 +222,7 @@ _FLUSH_BEFORE_OPS = {
     "preview_inline", "export_pdf", "export_svg", "publish_pdf",
     "batch_export", "undo_redo", "detach_document",
 }
+_TAIL_NO_REENTER_OPS = _FLUSH_BEFORE_OPS | {"zoom_view"}
 _CACHE_INVALIDATING_OPS = {
     "activate_page", "delete_shape", "delete_page", "delete_layer",
     "group_shapes", "ungroup_shapes", "undo_redo", "boolean_shapes",
@@ -256,8 +263,29 @@ def _set_optimization(service, state_box, enabled):
             state_box["app"] = None
 
 
+def _load_batch_steps(a):
+    if a.steps is not None:
+        return a.steps
+    src = Path(a.steps_file)
+    if not src.is_file():
+        raise Fault("NOT_FOUND", f"Batch steps file not found: {src}")
+    try:
+        payload = json.loads(src.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise Fault("INVALID", f"Failed to read batch steps file: {exc}") from None
+    raw_steps = payload.get("steps") if isinstance(payload, dict) else payload
+    if not isinstance(raw_steps, list):
+        raise Fault("INVALID", "Batch steps file must contain a JSON array or an object with a 'steps' array.")
+    if not (1 <= len(raw_steps) <= 500):
+        raise Fault("INVALID", f"Batch steps file must contain 1..500 steps (got {len(raw_steps)}).")
+    try:
+        return _BATCH_STEPS_ADAPTER.validate_python(raw_steps)
+    except ValidationError as exc:
+        raise Fault("INVALID", f"Invalid batch step in file: {exc.errors(include_input=False)[0]}") from None
+
+
 def run_batch(service, a):
-    steps = a.steps
+    steps = _load_batch_steps(a)
     if not steps:
         raise Fault("INVALID", "steps cannot be empty.")
     has_tx = hasattr(service, "_batch_active") and hasattr(service, "flush_batch")
@@ -296,8 +324,11 @@ def run_batch(service, a):
         for i, step in enumerate(steps):
             if step.op == "run_batch":
                 raise Fault("INVALID", "Nested run_batch is forbidden.")
-            if has_tx and step.op in _FLUSH_BEFORE_OPS and service._batch_active:
-                leave_tx(refresh_ui=True)
+            if has_tx:
+                if step.op in _FLUSH_BEFORE_OPS and service._batch_active:
+                    leave_tx(refresh_ui=True)
+                elif not service._batch_active and step.op not in _TAIL_NO_REENTER_OPS:
+                    enter_tx()
             resolved_args = resolve_batch_refs(dict(step.args), results)
             # Auto-chain revision for the same doc_id if omitted or marked "auto"
             did = resolved_args.get("doc_id")
@@ -326,8 +357,9 @@ def run_batch(service, a):
             if isinstance(out, dict) and "doc_id" in out and "revision" in out:
                 latest_rev[out["doc_id"]] = out["revision"]
             if has_tx:
-                if step.op in _FLUSH_BEFORE_OPS and i + 1 < len(steps):
-                    enter_tx()
+                if step.op in _FLUSH_BEFORE_OPS:
+                    if i + 1 < len(steps) and steps[i + 1].op not in _TAIL_NO_REENTER_OPS:
+                        enter_tx()
                 elif step.op in _NEW_DOC_OPS and isinstance(out, dict) and "doc_id" in out:
                     new_did = out["doc_id"]
                     rec = getattr(service, "documents", {}).get(new_did)
