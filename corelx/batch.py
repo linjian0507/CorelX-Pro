@@ -7,7 +7,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from . import editing
-from .draw import Draw, bounds, check_size, items, same
+from .draw import Draw, batch_cache_put, bounds, check_size, items, same
 from .model import BatchPath, CMYKColor, Cubic, Fault, PAGE_SHAPES, ShapeList
 from .storage import plain
 
@@ -146,7 +146,14 @@ def import_shapes(draw, doc, shapes, root, return_ids, layer):
                 editing.apply_style(app, native, s)
     ungrouped = group.UngroupEx()
     ids = []
-    if return_ids or any(s.name is not None for s in shapes):
+    needs_post = return_ids or any(
+        s.name is not None
+        or getattr(s, "gradient", None) is not None
+        or getattr(s, "transparency", None) is not None
+        or getattr(s, "shadow", None) is not None
+        for s in shapes
+    )
+    if needs_post:
         # Read the actual final top-level objects, not pre-ungroup handles.
         by_name = {}
         for i in range(1, ungrouped.Count + 1):
@@ -165,6 +172,30 @@ def import_shapes(draw, doc, shapes, root, return_ids, layer):
                 native.Name = spec.name
                 if native.Name != spec.name:
                     raise Fault("VERIFY", "Corel did not retain the requested shape name.")
+            g = getattr(spec, "gradient", None)
+            if g is not None:
+                native.Fill.ApplyFountainFill(
+                    editing.native_color(app, g.start),
+                    editing.native_color(app, g.end),
+                    1 if g.kind == "linear" else 2,
+                    g.angle_deg,
+                )
+                if g.stops:
+                    colors = native.Fill.Fountain.Colors
+                    for j in reversed(range(1, colors.Count - 1)):
+                        colors.Item(j).Delete()
+                    for st in g.stops:
+                        colors.Add(editing.native_color(app, st.color), st.position)
+            tr = getattr(spec, "transparency", None)
+            if tr is not None:
+                native.Transparency.ApplyUniformTransparency(tr)
+            sh = getattr(spec, "shadow", None)
+            if sh is not None:
+                native.CreateDropShadow(
+                    0, sh.opacity, sh.feather, sh.offset_x_mm, -sh.offset_y_mm,
+                    editing.native_color(app, sh.color),
+                )
+            batch_cache_put(page, native)
             if return_ids:
                 ids.append(native.StaticID)
     anchor.Delete()
@@ -183,26 +214,31 @@ def create(service, record, a):
     layer = target_layer(doc, a.layer_name)
     count = page.Shapes.Count
     preflight(shapes, page.SizeWidth, page.SizeHeight, count)
+    in_outer_tx = bool(getattr(service, "_batch_active", False))
     prior = app.Optimization
     record.blocked = True
     try:
-        app.Optimization = True
-        doc.BeginCommandGroup(a.label)
+        if not in_outer_tx:
+            app.Optimization = True
+            doc.BeginCommandGroup(a.label)
         try:
             result = import_shapes(draw, doc, shapes, record.files.root, a.return_ids, layer)
         except Exception:
-            # Close our group before Undo. Never undo an earlier user command.
-            doc.EndCommandGroup()
-            if same(app.ActiveDocument, doc) and page.Shapes.Count != count:
-                doc.Undo()
-            if same(app.ActiveDocument, doc) and Draw.matches_snapshot(record.state, draw.snapshot(doc)):
-                doc.Dirty = False
-                record.blocked = False
-                raise Fault("BATCH_FAILED", "Batch failed. Original document state verified; zero shapes committed.") from None
+            if not in_outer_tx:
+                # Close our group before Undo. Never undo an earlier user command.
+                doc.EndCommandGroup()
+                if same(app.ActiveDocument, doc) and page.Shapes.Count != count:
+                    doc.Undo()
+                if same(app.ActiveDocument, doc) and Draw.matches_snapshot(record.state, draw.snapshot(doc)):
+                    doc.Dirty = False
+                    record.blocked = False
+                    raise Fault("BATCH_FAILED", "Batch failed. Original document state verified; zero shapes committed.") from None
             raise Fault("BATCH_UNKNOWN", "Batch failed. Document locked for inspection; do not retry.") from None
         else:
-            doc.EndCommandGroup()
+            if not in_outer_tx:
+                doc.EndCommandGroup()
     finally:
-        app.Optimization = prior
-        app.Refresh()
+        if not in_outer_tx:
+            app.Optimization = prior
+            app.Refresh()
     return service.finish(record, a, {**result, "layer": layer.Name, "label": a.label})

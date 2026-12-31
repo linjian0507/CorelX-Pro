@@ -293,13 +293,14 @@
 
 | 类别 | 实测结论 | 备注 / 解决方式 |
 | --- | :---: | --- |
-| 离线单元测试 | ✅ **219/219 通过** | 含 MCP / HTTP / JSON CLI / AXI 四端契约、批内 O(1) 缓存、嵌套命令组去重、圆角缓存自愈与排队超时防误停验证 |
+| 离线单元测试 | ✅ **223/223 通过** | 含 MCP / HTTP / JSON CLI / AXI 四端契约、v3 复合批量样式、复合富文本段落、批内轻量回读与排队超时防误停验证 |
 | 多版本连接 (`running_process_factory`) | ✅ 通过 | 支持 `CORELX_PROGID=CorelDRAW.Application.20` / `.24`，或默认自动附着 |
 | 快速字体枚举 (`list_fonts`) | ✅ **5.2 ms** | Windows GDI `EnumFontFamiliesExW` 提速约 **6,178 倍**（原 COM ~32 s） |
 | 附着/预检/解绑用户文档 | ✅ 通过 | 附着 2.26 s，退出（含 `--discard-tests`）**绝不关闭用户文档** |
 | 单段中文富文本 (`format_text_range`) | ✅ 通过 | 独立粗体字族勿额外传 `bold: true` |
-| 极速矢量批处理 (`create_shapes_batch`) | ✅ **1.82 s / 100 矩形** | v24 及以下自动切换 `layer.Import(path, 0, opts)` |
-| 多工具复合批处理 (`run_batch`) | ✅ **v2 事务引擎（上限 500 步）** | 批内自动开启 `Optimization=True`、外层单次命令组（跳过嵌套命令组）、去重 `guard()`/`baseline()`、**O(1) `StaticID` 形状缓存**，并返回 **`timing` 毫秒级耗时剖析**（`total_ms`/`flush_ms`/`by_op_ms`/`slowest`） |
+| 极速矢量批处理 (`create_shapes_batch`) | ✅ **v3 复合样式** | 原生支持 `gradient`/`stops`、`transparency`、`shadow` 与圆角一次导入，批内免嵌套命令组与刷新 |
+| 复合段落创建 (`create_paragraph`) | ✅ **v3 一锤定音** | 支持可选 `fill`/`outline`/`vertical_alignment`/`line_spacing`/`first_line_indent_mm`/`char_spacing`/`ranges`，富文本段落从 4~6 步压成 1 步 |
+| 多工具复合批处理 (`run_batch`) | ✅ **v3 事务引擎（上限 500 步）** | 批内 `Optimization=True`、外层单次命令组、O(1) 形状缓存、轻量回读（阴影/填色/描边/移动跳过强制重绘）、跳过 `detach_document` 等无 `revision` 工具注入，并返回 **`timing` 毫秒级耗时剖析** |
 | 圆角矩形设置 (`set_rectangle_corners`) | ✅ **按需自愈刷新** | 仅在 `Optimization=True` 首次读到旧缓存半径时执行一次 `Refresh()` 校验并恢复优化模式，避免无谓全页重绘与误报 `GEOMETRY` |
 | 文本流与溢出检查 (`inspect_text_flow`) | ✅ **快速筛选** | 优先走 `FindShapes("", 6, True)` 仅遍历文本对象（跳过底图与矢量图标），不可用时无缝回退全树遍历 |
 | 零克隆实时阴影 (`set_drop_shadow`) | ✅ **0.02 s（`OPT=True`）** | 彻底消除整文档 `doc.Clone()`，改为命令组 + 越界 `Undo()` 回滚（原版叠加重绘可达 11.5 s/次）；对象上限放宽至 `PAGE_SHAPES` |

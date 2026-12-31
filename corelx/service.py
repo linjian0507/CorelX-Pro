@@ -243,6 +243,10 @@ class Service:
                     and getattr(a, "font", None) is not None
                     and not self._font_available(a.font)):
                 raise Fault("FONT", "Font is absent from Corel's installed font list.")
+            if op == "create_paragraph" and getattr(a, "ranges", None):
+                for r in a.ranges:
+                    if r.font is not None and not self._font_available(r.font):
+                        raise Fault("FONT", "Font is absent from Corel's installed font list.")
             ctx = SimpleNamespace(draw=self.draw, app=self.draw.app, doc=record.doc, files=record.files, assets=self.assets)
             if op in READ:
                 return {**HANDLERS[op](ctx, a), "doc_id": a.doc_id, "revision": record.revision}

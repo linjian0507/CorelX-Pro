@@ -232,6 +232,9 @@ def apply(draw, doc, op, a, s):
         raise Fault("UNKNOWN_OPERATION", "Unknown vector operation.")
     if op in {"create_path", "create_ellipse"}:
         apply_style(draw.app, s, a)
+    from .vectors import in_outer_command_group
+    if in_outer_command_group() and op in ("set_fill", "set_outline", "move_shape"):
+        return {"shape_id": s.StaticID, "type": s.Type, "bounds_mm": bounds(page, s)}
     observed = describe(page, s)
     if op in ("set_fill", "set_outline"):
         field = "fill" if op == "set_fill" else "outline"

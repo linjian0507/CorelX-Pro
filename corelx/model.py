@@ -114,10 +114,34 @@ class StyledPath(PathShape, InlineStyle):
 BatchLabel = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[\w -]+$")]
 
 
+class BatchGradientStop(Args):
+    position: int = Field(ge=1, le=99)
+    color: RGBColor | CMYKColor
+
+
+class BatchGradient(Args):
+    kind: Literal["linear", "radial"] = "linear"
+    angle_deg: float = Field(default=0.0, ge=-360, le=360)
+    start: RGBColor | CMYKColor
+    end: RGBColor | CMYKColor
+    stops: list[BatchGradientStop] = Field(default_factory=list, max_length=16)
+
+
+class BatchShadow(Args):
+    offset_x_mm: float = Field(ge=-200, le=200)
+    offset_y_mm: float = Field(ge=-200, le=200)
+    opacity: int = Field(ge=0, le=100)
+    feather: int = Field(ge=0, le=100)
+    color: RGBColor | CMYKColor
+
+
 class BatchBox(Sheet, Point, InlineStyle):
     type: Literal["rect", "ellipse"]
     name: BatchLabel | None = None
     radius_mm: Offset = 0.0
+    gradient: BatchGradient | None = None
+    transparency: int | None = Field(default=None, ge=0, le=100)
+    shadow: BatchShadow | None = None
 
     @model_validator(mode="after")
     def radius_for_rect(self):
@@ -132,6 +156,9 @@ class BatchPath(InlineStyle):
     start: Point
     segments: list[Cubic | Line] = Field(min_length=1, max_length=65536)
     closed: bool
+    gradient: BatchGradient | None = None
+    transparency: int | None = Field(default=None, ge=0, le=100)
+    shadow: BatchShadow | None = None
 
 
 class LegacyOutline(Args):
@@ -390,8 +417,27 @@ class FormatText(ObjectTarget, Typography):
     pass
 
 
+class InlineTextRange(Args):
+    start: int = Field(ge=0, le=100000)
+    end: int = Field(ge=1, le=100000)
+    font: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")
+    size_pt: float | None = Field(default=None, gt=0, le=300)
+    bold: bool | None = None
+    italic: bool | None = None
+    fill: RGBColor | CMYKColor | None = None
+    char_spacing: float | None = Field(default=None, ge=-50, le=200)
+
+
 class Paragraph(Rect, Typography):
     text: Body
+    fill: RGBColor | CMYKColor | None = None
+    outline: InlineOutline | None = None
+    vertical_alignment: Literal["top", "center", "bottom", "full"] | None = None
+    line_spacing: float | None = Field(default=None, gt=0, le=1000)
+    line_spacing_type: Literal["percent_char_height", "pt", "percent_point_size"] | None = None
+    first_line_indent_mm: float | None = Field(default=None, ge=-500, le=500)
+    char_spacing: float | None = Field(default=None, ge=-50, le=200)
+    ranges: list[InlineTextRange] | None = Field(default=None, max_length=64)
 
 
 class NodeEdit(ObjectTarget, Point):

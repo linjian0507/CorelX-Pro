@@ -2,7 +2,7 @@
 
 [![CorelDRAW](https://img.shields.io/badge/CorelDRAW-v17--v26-218739)](https://github.com/linjian0507/CorelX-Pro)
 [![MCP Tools](https://img.shields.io/badge/MCP%20Tools-160%20(25%20Read%20%2F%20135%20Write)-0E6B15)](https://github.com/linjian0507/CorelX-Pro/blob/main/docs/FULL_FEATURES_CN.md)
-[![Offline Tests](https://img.shields.io/badge/Tests-219%2F219%20OK-218739)](https://github.com/linjian0507/CorelX-Pro)
+[![Offline Tests](https://img.shields.io/badge/Tests-223%2F223%20OK-218739)](https://github.com/linjian0507/CorelX-Pro)
 [![License: MIT](https://img.shields.io/badge/License-MIT-218739)](https://github.com/linjian0507/CorelX-Pro/blob/main/LICENSE)
 
 [English README](https://github.com/linjian0507/CorelX-Pro/blob/main/README.md) · **简体中文** · [完整 160 工具手册](https://github.com/linjian0507/CorelX-Pro/blob/main/docs/FULL_FEATURES_CN.md)
@@ -17,10 +17,10 @@
 | --- | :---: | --- |
 | 1. 连接、文档与会话管理 | 17 | 多版本自动发现、`attach_active_document` / `open_document`（**退出绝不关闭用户文件**）、`save_attached_document`（支持 `cdr_version` 降版本存 X4/X7）、`undo_redo`、`zoom_view`、`design_guide` |
 | 2. 页面与图层管理 | 12 | 增删改页面、排序/缩放、增删改图层、锁定/可见/可打印、水平/垂直/斜向辅助线增删 |
-| 3. 基础绘图与批量矢量 | 12 | 矩形、椭圆、贝塞尔路径、多边形、螺旋线、网格、标注、连接线、**`create_shapes_batch`（1.82s / 100 矩形）**、**`run_batch` 第 2 代事务引擎（上限 500 步，`Optimization=True` + 单次命令组 + 批内 O(1) 形状缓存 + 内置毫秒级 `timing` 剖析）**、`import_file` |
+| 3. 基础绘图与批量矢量 | 12 | 矩形、椭圆、贝塞尔路径、多边形、螺旋线、网格、标注、连接线、**`create_shapes_batch` v3（原生支持圆角、多色标渐变、透明度、投影，一次导入 70+ 复合元素）**、**`run_batch` 事务引擎（上限 500 步 + 批内 O(1) 缓存 + 跳过冗余回读 + 内置毫秒级 `timing`）**、`import_file` |
 | 4. 对象选择、变换、排列与删除 | 22 | 按规则筛选、选中控制、锁定/解锁、移动/缩放/旋转/斜切/镜像、**`clone_shape` 链接克隆**、跨页复制、对齐分布、群组/解组、删除对象、俄/中/英名称行排序 |
 | 5. 布尔运算、曲线节点与结构加工 | 24 | 焊接/修剪/相交、节点增删移与手柄编辑、**圆角/`chamfer_shape` 倒斜角/`scallop_shape` 扇贝角**、偏移轮廓、边界提取、PowerClip、图框裁剪内容提取、符号系统 |
-| 6. 富文本排版与字体管理 | 22 | **毫秒级 GDI `list_fonts`（~5ms）**、**`format_text_range` 单段中文多色/多字号/多字重混排**、`replace_text` 全局查找替换、艺术字↔段落框、分栏/行距/缩进/项目符号/首字下沉/OpenType、路径文字、**`place_text_inside` 文字置入封闭图形** |
+| 6. 富文本排版与字体管理 | 22 | **毫秒级 GDI `list_fonts`（~5ms）**、**`create_paragraph` v3 复合富文本一次成型（支持可选 `fill`/`outline`/`vertical_alignment`/`line_spacing`/`first_line_indent_mm`/`char_spacing`/`ranges`）**、`format_text_range`、`replace_text`、分栏/项目符号/首字下沉/OpenType、路径文字、`place_text_inside` |
 | 7. 色彩、填充、描边与箭头 | 14 | **`convert_colors`（Corel 色彩管理 RGB↔CMYK）**、专色/渐变多色标、**`list_arrowheads`（115 种原生箭头）/`set_outline_arrow`**、叠印控制、**`copy_properties` 属性吸管**、色调调整、渐变透明 |
 | 8. 交互式实时特效 | 9 | **零克隆极速 `set_drop_shadow`（消除整文档 `doc.Clone()`，实测 `0.02s` 创建阴影）**、封套、调和、实时轮廓图、透镜、**`extrude_shape` 3D 立体化挤出**、**`distort_shape` 推拉/扭转/拉链扭曲**、**`clear_effect` 清除/分离特效** |
 | 9. 位图处理与矢量化 | 5 | 栅格化副本、位图特效、重采样（DPI/像素）、色彩模式转换（灰度/RGB/CMYK/Lab）、PowerTRACE 描摹转矢量 |
@@ -114,13 +114,13 @@ $env:CORELX_MCP_TOKEN = "换成你自己的随机长密钥"
 
 ## 四、测试与致谢
 
-- 离线单元测试：`219/219` 全部通过（`.venv\Scripts\python.exe -m unittest discover -s tests -q`）。
-- 性能与稳定性优化（v2 极速引擎）：
-  - **`run_batch` 第 2 代事务引擎**：`Optimization=True`、外层单次 `BeginCommandGroup`/`EndCommandGroup`（自动跳过批内嵌套命令组）、批内去重 `guard()`/`baseline()`、**批内 O(1) `StaticID` 形状缓存**（消灭 `find_top_level` 全页 $O(N^2)$ 扫描）、结构变动操作自动清缓存，并内置毫秒级 **`timing` 剖析返回**（`total_ms` / `flush_ms` / `by_op_ms` / `slowest`）。
-  - **`set_rectangle_corners` 按需自愈刷新**：仅在 `Optimization=True` 首次读到旧缓存值时执行一次 `Refresh()` 校验并恢复优化模式，彻底根治 CorelDRAW 2018 圆角属性缓存延迟回读。
-  - **零克隆 `set_drop_shadow`**：消除整文档 `doc.Clone()`（`0.02s` 创建阴影，原版叠加重绘高达 `11.5s`）；批内越界校验失败时精准 `Effect.Clear()` 清理。
-  - **快速 `inspect_text_flow`**：优先使用 `FindShapes("", 6, True)` 仅遍历文本对象（不可用时自动无缝回退全树遍历）。
-  - **稳定性增强**：`RPC_E_CALL_REJECTED`/`RPC_E_SERVERCALL_RETRYLATER` 自动退避重试、`snapshot()` 内存态阈值放宽至 `600`（`CORELX_STRICT_NATIVE=1` 可恢复严格模式），以及 `worker.py` 排队超时防误停 `STOPPED`。
+- 离线单元测试：`223/223` 全部通过（`.venv\Scripts\python.exe -m unittest discover -s tests -q`）。
+- 性能与稳定性优化（v3 极速复合引擎）：
+  - **复合 `create_shapes_batch`**：原生支持 `gradient`（含中间色标 `stops`）、`transparency`、`shadow` 可选样式，在 `UngroupEx` 后仍于 `Optimization=True` 下一次应用，批内免嵌套命令组与 `Refresh()`。
+  - **复合 `create_paragraph`**：支持可选 `fill`/`outline`/`vertical_alignment`/`line_spacing`/`first_line_indent_mm`/`char_spacing`/`ranges`，将 4~6 步富文本排版压成 **1 步**。
+  - **批内轻量回读**：`run_batch` 事务期间，`set_drop_shadow` 跳过 `walk()` 与强制重算位图的 `ShadowGroup` 边界读取；`set_fill`/`set_outline`/`move_shape` 跳过全量 `describe()`。
+  - **修复 `run_batch` 自动注入 `revision`**：跳过 `detach_document` 等无 `revision` 工具。
+  - 保留全部 v2 能力：O(1) `StaticID` 形状缓存、外层单次命令组去重、`set_rectangle_corners` 按需自愈刷新、`FindShapes("", 6, True)` 快速 `inspect_text_flow`、内置毫秒级 `timing`、`RPC_E_CALL_REJECTED` 自动退避重试与 `worker.py` 排队超时防误停 `STOPPED`。
 - 底座与 122 个原生 CorelDRAW 操作源自 [`TheJarv1s/CorelX`](https://github.com/TheJarv1s/CorelX)（MIT）。
 - 交互附着、视觉对比热力图及设计指南结构参考 [`Asaad-Siddiqui/corel-mcp`](https://github.com/Asaad-Siddiqui/corel-mcp)（Apache-2.0，同源 [`CubicDev1/corel-mcp`](https://github.com/CubicDev1/corel-mcp)）。
 - 降版本保存、色彩引擎转换、撤销重做、全局替换、跨页复制与视图缩放思路参考 [`lucasbennett7294-bit/coreldraw-mcp`](https://github.com/lucasbennett7294-bit/coreldraw-mcp)。

@@ -287,14 +287,69 @@ def typography(s, a):
 
 
 def create_paragraph(c, a):
-    """Create a paragraph text frame with explicit typography and report overflow."""
+    """Create a paragraph text frame with explicit typography, optional inline styling/ranges, and report overflow."""
+    from . import editing
+    from .text_ops import _utf16_slice
+    from .vectors import mm_to_doc
+
     p = c.doc.ActivePage
     inside(p, a.x_mm, a.y_mm, a.width_mm, a.height_mm)
     x, y = p.LeftX + a.x_mm, p.TopY - a.y_mm
     text = a.text.replace("\r\n", "\r").replace("\n", "\r")
     s = c.doc.ActiveLayer.CreateParagraphText(x, y, x + a.width_mm, y - a.height_mm, text)
     batch_cache_put(p, s)
-    return {**row(p, s), **typography(s, a)}
+    info = typography(s, a)
+    story = s.Text.Story
+    has_extra = False
+    if getattr(a, "fill", None) is not None:
+        editing.set_fill(c.app, s, a.fill)
+        has_extra = True
+    if getattr(a, "outline", None) is not None:
+        editing.set_outline(s, a.outline.color, a.outline.width_mm)
+        has_extra = True
+    va = getattr(a, "vertical_alignment", None)
+    if va is not None:
+        s.Text.Frame.VerticalAlignment = {"top": 0, "center": 1, "bottom": 2, "full": 3}[va]
+        has_extra = True
+    ls = getattr(a, "line_spacing", None)
+    if ls is not None:
+        ls_type = {"percent_char_height": 0, "pt": 1, "percent_point_size": 2}[
+            getattr(a, "line_spacing_type", None) or "percent_point_size"
+        ]
+        story.SetLineSpacing(ls_type, float(ls), -1.0, -1.0)
+        has_extra = True
+    fli = getattr(a, "first_line_indent_mm", None)
+    if fli is not None:
+        story.FirstLineIndent = mm_to_doc(c.doc, fli)
+        has_extra = True
+    cs = getattr(a, "char_spacing", None)
+    if cs is not None:
+        story.CharSpacing = float(cs)
+        has_extra = True
+    ranges = getattr(a, "ranges", None)
+    if ranges:
+        raw_story = story.Text
+        for r in ranges:
+            u16_s, u16_e, expected = _utf16_slice(raw_story, r.start, r.end)
+            span = s.Text.Range(u16_s, u16_e)
+            if span is None or span.Text != expected:
+                raise Fault("RANGE", "Corel returned a different character range.")
+            if r.font is not None:
+                span.Font = r.font
+            if r.size_pt is not None:
+                span.Size = float(r.size_pt)
+            if r.bold is not None:
+                span.Bold = r.bold
+            if r.italic is not None:
+                span.Italic = r.italic
+            if r.char_spacing is not None:
+                span.CharSpacing = float(r.char_spacing)
+            if r.fill is not None:
+                span.Fill.ApplyUniformFill(native_color(c.app, r.fill))
+        has_extra = True
+    if has_extra:
+        info["overflow"] = bool(s.Text.Overflow) if not s.Text.IsArtisticText else False
+    return {**row(p, s), **info}
 
 
 def format_text(c, a):

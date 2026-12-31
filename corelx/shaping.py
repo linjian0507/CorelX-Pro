@@ -63,11 +63,12 @@ def set_drop_shadow(c, a):
     if s.Type == 6 and not s.Text.IsArtisticText:
         raise Fault("SHAPE_TYPE", "Select a vector shape or artistic text.")
     effect = sole_effect(s, 5)
-    if effect is None and sum(1 for _ in walk(page.Shapes)) >= PAGE_SHAPES:
+    if effect is None and page.Shapes.Count >= PAGE_SHAPES:
         raise Fault("LIMIT", "Page has reached its object limit.")
+    in_batch = in_outer_command_group()
     created_new = effect is None
     group_started = False
-    if not in_outer_command_group():
+    if not in_batch:
         try:
             c.doc.BeginCommandGroup("CorelX drop shadow")
             group_started = True
@@ -75,6 +76,15 @@ def set_drop_shadow(c, a):
             pass
     try:
         change_shadow(c.app, s, effect, a)
+        if in_batch:
+            return {
+                **row(page, s),
+                "offset_x_mm": a.offset_x_mm,
+                "offset_y_mm": a.offset_y_mm,
+                "opacity": a.opacity,
+                "feather": a.feather,
+                "color": a.color.model_dump(),
+            }
         result = shadow_info(page, s.Effects.Item(1).DropShadow)
         inside(page, *result["shadow_bounds_mm"])
         check_size([result["offset_x_mm"], result["offset_y_mm"]], [a.offset_x_mm, a.offset_y_mm])

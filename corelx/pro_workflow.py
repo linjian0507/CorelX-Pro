@@ -224,6 +224,11 @@ _NEW_DOC_OPS = {
     "create_document", "open_document", "open_template_copy",
     "attach_active_document", "attach_open_document",
 }
+_NO_REVISION_OPS = {
+    "detach_document", "health", "list_documents", "inspect_document",
+    "list_shapes", "design_guide", "compare_images", "read_table_data",
+    "list_fonts", "list_assets", "list_arrowheads", "convert_colors",
+}
 
 
 def _set_optimization(service, state_box, enabled):
@@ -296,7 +301,7 @@ def run_batch(service, a):
             resolved_args = resolve_batch_refs(dict(step.args), results)
             # Auto-chain revision for the same doc_id if omitted or marked "auto"
             did = resolved_args.get("doc_id")
-            if did and did in latest_rev:
+            if did and did in latest_rev and step.op not in _NO_REVISION_OPS:
                 if "revision" not in resolved_args or resolved_args.get("revision") is None:
                     resolved_args["revision"] = latest_rev[did]
             t_step = perf_counter()

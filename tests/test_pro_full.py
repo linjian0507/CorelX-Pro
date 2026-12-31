@@ -341,6 +341,132 @@ class ProFullTests(unittest.TestCase):
         self.assertTrue(refreshed["done"])
         self.assertTrue(app.Optimization)  # restored cleanly
 
+    def test_v3_batch_extended_styles_validation(self):
+        b = validate("create_shapes_batch", {
+            "doc_id": "a" * 32,
+            "revision": 0,
+            "shapes": [
+                {
+                    "type": "rect",
+                    "name": "Hero_Pill",
+                    "x_mm": 10, "y_mm": 10, "width_mm": 60, "height_mm": 12, "radius_mm": 6,
+                    "fill": {"color": {"r": 20, "g": 106, "b": 22}},
+                    "gradient": {
+                        "kind": "linear", "angle_deg": 90,
+                        "start": {"r": 20, "g": 106, "b": 22},
+                        "end": {"r": 66, "g": 162, "b": 46},
+                        "stops": [{"position": 55, "color": {"r": 42, "g": 138, "b": 34}}],
+                    },
+                    "transparency": 10,
+                    "shadow": {
+                        "offset_x_mm": 0, "offset_y_mm": 1.2, "opacity": 24, "feather": 10,
+                        "color": {"r": 12, "g": 60, "b": 16},
+                    },
+                },
+                {
+                    "type": "path",
+                    "name": "Tab1",
+                    "start": {"x_mm": 5, "y_mm": 5},
+                    "segments": [{"end": {"x_mm": 40, "y_mm": 5}}, {"end": {"x_mm": 40, "y_mm": 15}}],
+                    "closed": True,
+                    "gradient": {
+                        "start": {"r": 18, "g": 96, "b": 18},
+                        "end": {"r": 45, "g": 138, "b": 37},
+                    },
+                },
+            ],
+        }, True)
+        self.assertEqual(len(b.shapes), 2)
+        self.assertEqual(b.shapes[0].gradient.stops[0].position, 55)
+        self.assertEqual(b.shapes[0].transparency, 10)
+        self.assertEqual(b.shapes[0].shadow.opacity, 24)
+
+    def test_v3_create_paragraph_composite_schema(self):
+        p = validate("create_paragraph", {
+            "doc_id": "a" * 32, "revision": 0,
+            "x_mm": 8, "y_mm": 60, "width_mm": 88, "height_mm": 30,
+            "text": "担保费率年0.5%很划算",
+            "font": "思源黑体 CN Medium", "size_pt": 10, "bold": False, "italic": False, "alignment": "justify",
+            "fill": {"r": 26, "g": 36, "b": 28},
+            "vertical_alignment": "center",
+            "line_spacing": 138, "line_spacing_type": "percent_point_size",
+            "first_line_indent_mm": 7.0,
+            "char_spacing": 0,
+            "ranges": [{"start": 4, "end": 9, "font": "思源黑体 CN Heavy", "size_pt": 12.2, "fill": {"r": 14, "g": 107, "b": 21}}],
+        }, True)
+        self.assertEqual(p.vertical_alignment, "center")
+        self.assertEqual(p.ranges[0].start, 4)
+        self.assertEqual(p.ranges[0].end, 9)
+
+    def test_v3_run_batch_skips_revision_for_detach_document(self):
+        seen_args = []
+        did = "d" * 32
+
+        class FakeSvc:
+            def execute(self, op, args):
+                seen_args.append((op, dict(args)))
+                if op == "create_document":
+                    return {"doc_id": did, "revision": 0}
+                return {"detached": True}
+
+        a = validate("run_batch", {
+            "steps": [
+                {"op": "create_document", "args": {"width_mm": 100, "height_mm": 100}},
+                {"op": "detach_document", "args": {"doc_id": "$0.doc_id"}},
+            ]
+        }, True)
+        res = run_batch(FakeSvc(), a)
+        self.assertEqual(res["completed"], 2)
+        self.assertNotIn("revision", seen_args[1][1])
+
+    def test_v3_set_drop_shadow_fast_path_in_outer_batch(self):
+        from types import SimpleNamespace
+        from corelx.model import RGBColor
+        from corelx.shaping import set_drop_shadow
+        from corelx.vectors import outer_command_group_depth
+
+        page = MagicMock()
+        page.LeftX = 0.0
+        page.TopY = 280.0
+        page.SizeWidth = 210.0
+        page.SizeHeight = 280.0
+        page.Shapes.Count = 5
+        shp = MagicMock()
+        shp.StaticID = 9
+        shp.Type = 1
+        shp.Name = "Tab"
+        shp.Locked = False
+        shp.PowerClip = None
+        shp.Effects.Count = 0
+        shp.Layer.Master = False
+        shp.Layer.IsSpecialLayer = False
+        shp.Layer.Visible = True
+        shp.Layer.Editable = True
+        shp.Layer.Name = "L1"
+        shp.LeftX = 10.0
+        shp.TopY = 270.0
+        shp.SizeWidth = 50.0
+        shp.SizeHeight = 10.0
+        page.Shapes.FindShape.return_value = shp
+        doc = MagicMock()
+        doc.ActivePage = page
+        app = MagicMock()
+        ctx = SimpleNamespace(app=app, doc=doc)
+        a = SimpleNamespace(
+            shape_id=9, offset_x_mm=0.35, offset_y_mm=0.85,
+            opacity=22, feather=8, color=RGBColor(r=14, g=58, b=16),
+        )
+        outer_command_group_depth(+1)
+        try:
+            out = set_drop_shadow(ctx, a)
+        finally:
+            outer_command_group_depth(-1)
+        shp.CreateDropShadow.assert_called_once()
+        # Did not trigger full-page walk() or ShadowGroup bounding-box readback inside batch
+        doc.BeginCommandGroup.assert_not_called()
+        self.assertEqual(out["opacity"], 22)
+        self.assertNotIn("shadow_bounds_mm", out)
+
 
 if __name__ == "__main__":
     unittest.main()
