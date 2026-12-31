@@ -116,7 +116,10 @@ def import_shapes(draw, doc, shapes, root, return_ids, layer):
             for i, s in enumerate(shapes):
                 f.write(element(s, i))
             f.write("</svg>")
-        layer.ImportEx(str(path), 1345, None).Finish()
+        if getattr(app, "VersionMajor", 26) >= 25:
+            layer.ImportEx(str(path), 1345, None).Finish()
+        else:
+            layer.Import(str(path), 0, app.CreateStructImportOptions())
     if layer.Shapes.Count != count + 1:
         raise Fault("VERIFY", "Unexpected Corel SVG import result.")
     group = layer.Shapes.First

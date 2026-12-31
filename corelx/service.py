@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from .draw import Draw, MM, items, same, profiles, verify_profiles
-from . import batch, editing, sheet
+from . import batch, editing, pro_ops, sheet
 from .advanced import HANDLERS
 from .assets import Assets, closed_cdr, declared_fonts, read_local
 from .tree import inert_marker, walk
@@ -79,6 +79,8 @@ class TestDocument:
     files: Storage
     revision: int = 0
     blocked: bool = False
+    attached: bool = False
+    orig_unit: int | None = None
 
 
 class Service:
@@ -95,6 +97,7 @@ class Service:
         self.allow_fonts = allow_fonts
         self.templates = {}
         self.fonts = None
+        self._com_fonts_loaded = False
 
     @property
     def draw(self):
@@ -105,6 +108,16 @@ class Service:
 
     def execute(self, op, args):
         a = validate(op, args, self.write)
+        if op == "design_guide":
+            return pro_ops.design_guide(a)
+        if op == "compare_images":
+            return pro_ops.compare_images(a, self.store.root)
+        if op == "attach_active_document":
+            return self.attach_active(a)
+        if op == "attach_open_document":
+            return self.attach_open(a)
+        if op == "detach_document":
+            return self.detach(a.doc_id)
         if op in {"health", "list_documents"}:
             return getattr(self.draw, op)(a)
         if op in {"inspect_document", "list_shapes"}:
@@ -122,6 +135,9 @@ class Service:
         if op == "open_template_copy":
             return self.open_template(a.asset)
         record = self.target(a)
+        if op == "save_attached_document":
+            result = self.draw.save_attached(record.doc, a.destination_path, a.overwrite)
+            return self.finish(record, a, result)
         if op == "impose_grid":
             return sheet.impose(self, record, a)
         if op == "create_shapes_batch":
@@ -129,7 +145,7 @@ class Service:
         if op in HANDLERS:
             if (op in ("format_text", "create_paragraph", "format_text_range", "set_bullets")
                     and getattr(a, "font", None) is not None
-                    and a.font.casefold() not in {f.casefold() for f in self.installed_fonts()}):
+                    and not self._font_available(a.font)):
                 raise Fault("FONT", "Font is absent from Corel's installed font list.")
             ctx = SimpleNamespace(draw=self.draw, app=self.draw.app, doc=record.doc, files=record.files, assets=self.assets)
             if op in READ:
@@ -144,7 +160,10 @@ class Service:
                 if exc.code == "MUTATION_UNCERTAIN":
                     raise
                 # A rejected precondition is recoverable only if COM confirms the original state.
-                self.draw.guard(record.doc, record.state)
+                if record.attached:
+                    self.draw.guard(record.doc, record.state, allow_named=True)
+                else:
+                    self.draw.guard(record.doc, record.state)
                 record.blocked = False
                 raise
             return self.finish(record, a, result)
@@ -153,18 +172,130 @@ class Service:
             return {**editing.describe(record.doc.ActivePage, shape), "doc_id": a.doc_id, "revision": record.revision}
         return self.change(record, op, a)
 
+    def _font_available(self, name):
+        target = name.casefold()
+        if target in {f.casefold() for f in self.installed_fonts()}:
+            return True
+        if isinstance(self.draw, Draw) and not self._com_fonts_loaded:
+            com_fonts = self._load_com_fonts()
+            self.fonts = sorted(set(self.fonts or []) | set(com_fonts))
+            return target in {f.casefold() for f in self.fonts}
+        return False
+
+    def _load_com_fonts(self):
+        self._com_fonts_loaded = True
+        collection = self.draw.app.FontList
+        fonts = [collection.Item(i) for i in range(1, collection.Count + 1)]
+        if isinstance(self.draw, Draw):
+            seen = {f.casefold() for f in fonts}
+            for sym in _windows_symbol_fonts():
+                if sym.casefold() not in seen:
+                    fonts.append(sym)
+                    seen.add(sym.casefold())
+        return fonts
+
     def installed_fonts(self):
         if self.fonts is None:
-            collection = self.draw.app.FontList
-            fonts = [collection.Item(i) for i in range(1, collection.Count + 1)]
-            if isinstance(self.draw, Draw):
-                seen = {f.casefold() for f in fonts}
-                for sym in _windows_symbol_fonts():
-                    if sym.casefold() not in seen:
-                        fonts.append(sym)
-                        seen.add(sym.casefold())
-            self.fonts = fonts
+            use_fast = (
+                isinstance(self.draw, Draw)
+                and os.environ.get("CORELX_FONT_SOURCE", "fast").strip().lower() != "com"
+            )
+            if use_fast:
+                fast = pro_ops.windows_fonts()
+                if fast:
+                    self.fonts = fast
+                    return self.fonts
+            self.fonts = self._load_com_fonts()
         return self.fonts
+
+    def _attach_doc(self, doc, convert_to_mm=True):
+        if len(self.documents) >= 12:
+            raise Fault("LIMIT", "Document session limit reached for this process.")
+        # Reuse existing handle if already attached
+        for key, existing in self.documents.items():
+            if same(existing.doc, doc):
+                page = doc.ActivePage
+                return {
+                    "doc_id": key,
+                    "revision": existing.revision,
+                    "name": doc.Name,
+                    "path": str(doc.FullFileName or ""),
+                    "attached": existing.attached,
+                    "reused": True,
+                    "pages": doc.Pages.Count,
+                    "width_mm": float(page.SizeWidth),
+                    "height_mm": float(page.SizeHeight),
+                    "output_dir": str(existing.files.root),
+                }
+        doc.Activate()
+        orig_unit = None
+        if int(doc.Unit) != MM:
+            if not convert_to_mm:
+                raise Fault("CONTEXT", "Attached document unit must be mm (or pass convert_to_mm=true).")
+            orig_unit = int(doc.Unit)
+            doc.Unit = MM
+        directory = self.store.directory()
+        try:
+            state = self.draw.baseline(doc, allow_named=True)
+        except Exception:
+            if orig_unit is not None:
+                try:
+                    doc.Unit = orig_unit
+                except Exception:
+                    pass
+            raise
+        key = uuid4().hex
+        self.documents[key] = TestDocument(
+            doc, state, Storage(directory), revision=0, blocked=False, attached=True, orig_unit=orig_unit
+        )
+        page = doc.ActivePage
+        return {
+            "doc_id": key,
+            "revision": 0,
+            "name": doc.Name,
+            "path": str(doc.FullFileName or ""),
+            "attached": True,
+            "reused": False,
+            "pages": doc.Pages.Count,
+            "width_mm": float(page.SizeWidth),
+            "height_mm": float(page.SizeHeight),
+            "output_dir": str(directory),
+        }
+
+    def attach_active(self, a):
+        docs = self.draw.app.Documents
+        if not docs.Count:
+            raise Fault("NOT_FOUND", "No open documents in CorelDRAW.")
+        return self._attach_doc(self.draw.app.ActiveDocument, convert_to_mm=a.convert_to_mm)
+
+    def attach_open(self, a):
+        docs = self.draw.app.Documents
+        if not docs.Count:
+            raise Fault("NOT_FOUND", "No open documents in CorelDRAW.")
+        if a.document_index is not None:
+            if a.document_index > docs.Count:
+                raise Fault("NOT_FOUND", f"Document index {a.document_index} is out of range (1..{docs.Count}).")
+            return self._attach_doc(docs.Item(a.document_index), convert_to_mm=a.convert_to_mm)
+        needle = a.name_or_path.casefold()
+        for i in range(1, docs.Count + 1):
+            d = docs.Item(i)
+            full = str(d.FullFileName or "")
+            if str(d.Name).casefold() == needle or (full and full.casefold() == needle):
+                return self._attach_doc(d, convert_to_mm=a.convert_to_mm)
+        raise Fault("NOT_FOUND", f"No open document matched '{a.name_or_path}'.")
+
+    def detach(self, doc_id):
+        rec = self.documents.pop(doc_id, None)
+        if rec is None:
+            raise Fault("NOT_FOUND", "Unknown document handle in this session.")
+        name = ""
+        try:
+            name = str(rec.doc.Name)
+            if rec.orig_unit is not None:
+                rec.doc.Unit = rec.orig_unit
+        except Exception:
+            pass
+        return {"detached": True, "doc_id": doc_id, "name": name}
 
     def create(self, a):
         if len(self.documents) >= 12:
@@ -284,9 +415,15 @@ class Service:
         if record.blocked or record.revision != a.revision:
             raise Fault("STALE", "Revision stale or document requires inspection.")
         if len(self.documents) > 1 and self.owned_active_other(record.doc):
-            self.draw.guard(record.doc, record.state, active=False)
+            if record.attached:
+                self.draw.guard(record.doc, record.state, active=False, allow_named=True)
+            else:
+                self.draw.guard(record.doc, record.state, active=False)
             record.doc.Activate()
-        self.draw.guard(record.doc, record.state)
+        if record.attached:
+            self.draw.guard(record.doc, record.state, allow_named=True)
+        else:
+            self.draw.guard(record.doc, record.state)
         return record
 
     def owned_active_other(self, doc):
@@ -332,7 +469,10 @@ class Service:
         return self.finish(rec, a, result)
 
     def finish(self, rec, a, result):
-        rec.state = self.draw.baseline(rec.doc)
+        if rec.attached:
+            rec.state = self.draw.baseline(rec.doc, allow_named=True)
+        else:
+            rec.state = self.draw.baseline(rec.doc)
         rec.revision += 1
         rec.blocked = False
         return {**result, "doc_id": a.doc_id, "revision": rec.revision}
@@ -340,6 +480,11 @@ class Service:
     def close(self):
         for rec in reversed(list(self.documents.values())):
             try:
+                if rec.attached:
+                    # NEVER close user-owned attached documents on shutdown.
+                    if rec.orig_unit is not None:
+                        rec.doc.Unit = rec.orig_unit
+                    continue
                 self.draw.guard(rec.doc, rec.state, active=False)
                 if self.discard and not rec.blocked:
                     rec.doc.Close()

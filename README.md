@@ -1,3 +1,13 @@
+# CorelX-Pro (Unified Multi-Version Fork of CorelX)
+
+> **CorelX-Pro Fork Highlights** ([简体中文说明](https://github.com/linjian0507/CorelX-Pro/blob/main/README-CN.md)):
+> - **128 MCP tools (20 read / 108 write)** — adds 6 unified tools on top of upstream [`TheJarv1s/CorelX`](https://github.com/TheJarv1s/CorelX) (122 ops) inspired by [`Asaad-Siddiqui/corel-mcp`](https://github.com/Asaad-Siddiqui/corel-mcp): `attach_active_document`, `attach_open_document`, `detach_document`, `save_attached_document`, `compare_images` (Pillow diff heatmap), and `design_guide`.
+> - **Multi-version CorelDRAW support (v17–v26)** — auto-detects installed/running CorelDRAW versions (`CORELX_PROGID` / `CORELX_MIN_VERSION`), falls back to `running_process_factory` for CorelDRAW 2018/2022, and patches SVG batch import (`layer.Import` on <= v24, ~1.8s / 100 rects) and `export_pdf` (`UsePageBoundingBox`).
+> - **Fast Windows GDI font discovery** — `list_fonts` drops from ~32s COM scan to ~20ms via `EnumFontFamiliesExW` (with automatic COM fallback; set `CORELX_FONT_SOURCE=com` to disable).
+> - **Attached user documents are NEVER closed on shutdown**, even with `--discard-tests`.
+
+---
+
 # CorelX
 
 [![Offline tests on main](https://github.com/TheJarv1s/CorelX/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/TheJarv1s/CorelX/actions/workflows/tests.yml?query=branch%3Amain)

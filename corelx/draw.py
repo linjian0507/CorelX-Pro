@@ -1,6 +1,7 @@
 """All calls on these objects, including release, belong to the same STA."""
 from math import isclose
 from hashlib import sha256
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -80,10 +81,109 @@ def check_size(actual, expected, tolerance=0.02):
         raise Fault("GEOMETRY", "Observed geometry differs from request.")
 
 
+def _installed_versions():
+    if sys.platform != "win32":
+        return []
+    import winreg
+    found = set()
+    for flag in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        for major in range(17, 27):
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CLASSES_ROOT,
+                    rf"CorelDRAW.Application.{major}\CLSID",
+                    0,
+                    winreg.KEY_READ | flag,
+                ) as key:
+                    val, _ = winreg.QueryValueEx(key, "")
+                    if val:
+                        found.add(major)
+            except OSError:
+                continue
+    return sorted(found, reverse=True)
+
+
+def _running_versions():
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+    import win32api
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    my_session = wintypes.DWORD()
+    kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(my_session))
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == wintypes.HANDLE(-1).value:
+        return []
+    versions = set()
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            if entry.szExeFile.casefold() == "coreldrw.exe":
+                sess = wintypes.DWORD()
+                if kernel32.ProcessIdToSessionId(entry.th32ProcessID, ctypes.byref(sess)) and sess.value == my_session.value:
+                    hp = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, entry.th32ProcessID)
+                    if hp:
+                        try:
+                            buf = ctypes.create_unicode_buffer(1024)
+                            sz = wintypes.DWORD(len(buf))
+                            if kernel32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(sz)):
+                                info = win32api.GetFileVersionInfo(buf.value, "\\")
+                                major = info["FileVersionMS"] >> 16
+                                if 17 <= major <= 26:
+                                    versions.add(major)
+                        except Exception:
+                            pass
+                        finally:
+                            kernel32.CloseHandle(hp)
+            ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snap)
+    return sorted(versions, reverse=True)
+
+
 class Draw:
     def __init__(self, mode):
         if sys.platform != "win32":
-            raise Fault("PLATFORM", "Live CorelDRAW automation requires Windows with CorelDRAW 2025 (v26.2).")
+            raise Fault("PLATFORM", "Live CorelDRAW automation requires Windows with CorelDRAW.")
         try:
             import pythoncom
             import win32api
@@ -93,26 +193,107 @@ class Draw:
         except ModuleNotFoundError:
             raise Fault("PLATFORM", "Live CorelDRAW automation requires Windows with pywin32 installed.") from None
         self.created = []
+        self.prog_id = None
+        self.connection_method = None
         # Object existence is the lease. Windows drops the handle on process exit.
-        self.lease = win32event.CreateMutex(None, False, r"Local\CorelX.V26.ComOwner")
+        self.lease = win32event.CreateMutex(None, False, r"Local\CorelX.ComOwner")
         if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
             self.lease.Close()
             raise Fault("OWNER_BUSY", "Another CorelX process owns COM in this Windows session.")
+
+        def _parse_major(prog_id):
+            tail = prog_id.rsplit(".", 1)[-1]
+            return int(tail) if tail.isdigit() else None
+
+        def _try_rot(prog_id):
+            obj = pythoncom.GetActiveObject(prog_id)
+            return dynamic.Dispatch(obj.QueryInterface(pythoncom.IID_IDispatch))
+
+        env_progid = os.environ.get("CORELX_PROGID", "").strip()
+        installed = _installed_versions()
+        running = _running_versions()
+        MK_E_UNAVAILABLE = -2147221021
+
+        app = None
+        last_err = None
         try:
-            if mode == "activate":
-                self.app = dynamic.Dispatch("CorelDRAW.Application")
+            if env_progid:
+                req_major = _parse_major(env_progid)
+                try:
+                    app = _try_rot(env_progid)
+                    self.prog_id = env_progid
+                    self.connection_method = "running_object"
+                except pythoncom.com_error as e:
+                    last_err = e
+                    is_running = (req_major in running) if req_major is not None else bool(running)
+                    if is_running or mode == "activate":
+                        app = dynamic.Dispatch(env_progid)
+                        self.prog_id = env_progid
+                        self.connection_method = "running_process_factory" if is_running else "launch"
+                        if not is_running:
+                            app.Visible = True
             else:
-                obj = pythoncom.GetActiveObject("CorelDRAW.Application")
-                self.app = dynamic.Dispatch(obj.QueryInterface(pythoncom.IID_IDispatch))
+                # 1. Try Running Object Table (prefer running versions, then installed, then unversioned)
+                rot_candidates = [f"CorelDRAW.Application.{v}" for v in dict.fromkeys(running + installed)]
+                rot_candidates.append("CorelDRAW.Application")
+                for pid in rot_candidates:
+                    try:
+                        app = _try_rot(pid)
+                        self.prog_id = pid
+                        self.connection_method = "running_object"
+                        break
+                    except pythoncom.com_error as e:
+                        last_err = e
+                        if e.hresult != MK_E_UNAVAILABLE:
+                            continue
+                # 2. Fallback to running process class factory (CorelDRAW 2018/2022 often skip ROT)
+                if app is None:
+                    for v in running:
+                        if v in installed:
+                            pid = f"CorelDRAW.Application.{v}"
+                            app = dynamic.Dispatch(pid)
+                            self.prog_id = pid
+                            self.connection_method = "running_process_factory"
+                            break
+                # 3. Activate highest installed version only when allowed
+                if app is None and mode == "activate":
+                    if installed:
+                        pid = f"CorelDRAW.Application.{installed[0]}"
+                    else:
+                        pid = "CorelDRAW.Application"
+                    app = dynamic.Dispatch(pid)
+                    app.Visible = True
+                    self.prog_id = pid
+                    self.connection_method = "launch"
         except pythoncom.com_error as e:
             self.lease.Close()
             raise Fault("COM_UNAVAILABLE", f"CorelDRAW connection failed (0x{e.hresult & 0xffffffff:08X}).") from None
-        if self.app.VersionMajor != 26:
+
+        if app is None:
             self.lease.Close()
-            raise Fault("VERSION", "This adapter requires CorelDRAW v26.")
+            hr = f" (0x{last_err.hresult & 0xffffffff:08X})" if last_err is not None else ""
+            raise Fault("COM_UNAVAILABLE", f"No running CorelDRAW instance found{hr}.")
+
+        self.app = app
+        try:
+            min_ver = int(os.environ.get("CORELX_MIN_VERSION", "17"))
+        except ValueError:
+            min_ver = 17
+        major = int(self.app.VersionMajor)
+        if not (min_ver <= major <= 26):
+            self.lease.Close()
+            raise Fault("VERSION", f"Unsupported CorelDRAW major version {major} (allowed {min_ver}..26).")
+        if self.prog_id == "CorelDRAW.Application":
+            self.prog_id = f"CorelDRAW.Application.{major}"
 
     def health(self, args):
-        return {"version": self.app.Version, "documents": self.app.Documents.Count}
+        return {
+            "version": self.app.Version,
+            "major": int(self.app.VersionMajor),
+            "prog_id": self.prog_id,
+            "connection_method": self.connection_method,
+            "documents": self.app.Documents.Count,
+        }
 
     def list_documents(self, a):
         docs = self.app.Documents
@@ -148,13 +329,16 @@ class Draw:
         self.created.append(doc)
         return doc
 
-    def snapshot(self, doc, *, samples=1):
+    def snapshot(self, doc, *, samples=1, allow_named=False):
         page, layer = doc.ActivePage, doc.ActiveLayer
-        if (not 1 <= doc.Pages.Count <= 12 or doc.Unit != MM or doc.FullFileName or layer.Master
+        max_pages = 250 if allow_named else 12
+        if (not 1 <= doc.Pages.Count <= max_pages or doc.Unit != MM
+                or (not allow_named and doc.FullFileName) or layer.Master
                 or layer.IsSpecialLayer or not layer.Editable or not layer.Visible
                 or page.Shapes.Count > PAGE_SHAPES):
             raise Fault("CONTEXT", "Test document context changed.")
-        if self.large(doc):
+        use_native = False if (allow_named and page.Shapes.Count <= 300) else self.large(doc)
+        if use_native:
             # Corel v26 can emit several distinct, repeatable encodings of the
             # same drawing. Record complete digests only at an owned transition.
             if self.is_new(doc):
@@ -215,20 +399,21 @@ class Draw:
                           tuple(l.Name for l in items(p.Layers)), rows))
         return tuple(pages)
 
-    def baseline(self, doc):
-        state = self.snapshot(doc, samples=NATIVE_SAMPLES)
-        doc.Dirty = False  # Unsaved scratch document, flag serves as external-edit sentinel.
+    def baseline(self, doc, *, allow_named=False):
+        state = self.snapshot(doc, samples=NATIVE_SAMPLES, allow_named=allow_named)
+        if not allow_named:
+            doc.Dirty = False  # Unsaved scratch document, flag serves as external-edit sentinel.
         return state
 
-    def guard(self, doc, state, active=True):
+    def guard(self, doc, state, active=True, allow_named=False):
         def check_context():
             if (not self.app.Documents.Count or (active and not same(self.app.ActiveDocument, doc))
-                    or doc.Dirty):
+                    or (not allow_named and doc.Dirty)):
                 raise Fault("CONTEXT", "Document was closed, switched, or edited.")
 
         def matches():
             check_context()
-            current = self.snapshot(doc)
+            current = self.snapshot(doc, allow_named=allow_named)
             check_context()
             return self.matches_snapshot(state, current)
         if matches():
@@ -303,7 +488,10 @@ class Draw:
                 settings.Author = ""
                 settings.Subject = ""
                 settings.Keywords = ""
-                settings.UsePageBoundingBox = True
+                try:
+                    settings.UsePageBoundingBox = True
+                except AttributeError:
+                    pass
                 if settings.PublishRange != 1:
                     raise Fault("PDF_RANGE", "Unable to restrict PDF to test page.")
                 doc.PublishToPDF(str(path))
@@ -404,10 +592,29 @@ class Draw:
     def is_new(self, doc):
         return any(doc is created for created in self.created)
 
+    def save_attached(self, doc, destination_path=None, overwrite=False):
+        if destination_path is None:
+            full = str(doc.FullFileName)
+            if not full:
+                raise Fault("INVALID", "Document has not been saved yet; supply destination_path ending in .cdr.")
+            doc.Save()
+            p = Path(full)
+            return {"path": str(p), "saved": True, "in_place": True, "bytes": p.stat().st_size if p.exists() else 0}
+        dest = Path(destination_path)
+        if dest.suffix.lower() != ".cdr":
+            raise Fault("INVALID", "destination_path must end with .cdr.")
+        if dest.exists() and not overwrite:
+            raise Fault("EXISTS", f"Destination already exists: {dest}. Pass overwrite=true to replace.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        opts = self.cdr_options()
+        opts.Overwrite = bool(overwrite)
+        doc.SaveAs(str(dest), opts)
+        return {"path": str(dest), "saved": True, "in_place": False, "bytes": dest.stat().st_size if dest.exists() else 0}
+
     def save_native(self, doc, path):
         # SaveAsCopy can assign a filename to a new CreateDocument sheet.
         # Only imported, detached copies support this path in CorelDRAW v26.
-        if self.is_new(doc):
+        if self.is_new(doc) or (isinstance(doc.FullFileName, str) and bool(doc.FullFileName)):
             return self.save_clone(doc, path)
         return self.save_scratch_copy(doc, path)
 

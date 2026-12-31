@@ -624,10 +624,10 @@ class ServiceGuardV09Tests(unittest.TestCase):
 class FourTransportParityV09Tests(unittest.IsolatedAsyncioTestCase):
     async def test_all_114_operations_match_across_mcp_http_json_cli_and_axi(self):
         core_rows = {op["name"]: op for op in catalog()}
-        self.assertEqual(len(core_rows), 122)
-        self.assertEqual(len(MODELS), 122)
-        self.assertEqual(len(READ), 18)
-        self.assertEqual(len(MODELS) - len(READ), 104)
+        self.assertEqual(len(core_rows), 128)
+        self.assertEqual(len(MODELS), 128)
+        self.assertEqual(len(READ), 20)
+        self.assertEqual(len(MODELS) - len(READ), 108)
         self.assertTrue(TEXT_OPS <= set(core_rows))
 
         # 1. HTTP REST transport (/v1/operations)
@@ -690,7 +690,7 @@ class FourTransportParityV09Tests(unittest.IsolatedAsyncioTestCase):
             page_data = json.loads(proc.stdout)
             total = page_data["total"]
             axi_items.extend(page_data["items"])
-        self.assertEqual(total, 122)
+        self.assertEqual(total, 128)
         axi_names = {item["name"]: item["access"] for item in axi_items}
         self.assertEqual(set(axi_names), set(core_rows))
         for name, row in core_rows.items():
@@ -909,7 +909,7 @@ class V26LiveQuirksRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             svc = Service(factory=Mock(), root=root, write=False)
             svc.adapter = _FakeDraw()
-            with patch.object(service_mod, "_windows_symbol_fonts", return_value=["Bookshelf Symbol 7", "Wingdings", "Arial"]):
+            with patch.dict("os.environ", {"CORELX_FONT_SOURCE": "com"}), patch.object(service_mod, "_windows_symbol_fonts", return_value=["Bookshelf Symbol 7", "Wingdings", "Arial"]):
                 fonts = svc.installed_fonts()
             self.assertEqual(fonts, ["Arial", "Calibri", "Bookshelf Symbol 7", "Wingdings"])
 

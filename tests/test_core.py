@@ -84,6 +84,7 @@ class PolicyTests(unittest.TestCase):
     def test_default_attach_does_not_activate(self):
         import pythoncom
         with (patch("win32event.CreateMutex"), patch("win32api.GetLastError", return_value=0),
+              patch("corelx.draw._running_versions", return_value=[]),
               patch("pythoncom.GetActiveObject", side_effect=pythoncom.com_error(-2147221021, "none", None, None)),
               patch("win32com.client.dynamic.Dispatch") as activate):
             with self.assertRaisesRegex(Fault, "800401E3"):

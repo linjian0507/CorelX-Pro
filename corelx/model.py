@@ -1326,18 +1326,64 @@ COLOR_EFFECT_MODELS = {
     "convert_bitmap_mode": ConvertBitmapMode, "trace_bitmap_copy": TraceBitmapCopy,
     "create_contour_effect": CreateContourEffect, "set_lens_effect": SetLensEffect,
 }
+class CompareImages(Args):
+    reference_path: str = Field(min_length=1, max_length=1024)
+    proof_path: str = Field(min_length=1, max_length=1024)
+    max_edge: int = Field(default=768, ge=64, le=2048)
+    heatmap_path: str | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class DesignGuide(Args):
+    topic: Literal["overview", "typography", "batch", "attach", "proof", "v20_notes"] = "overview"
+
+
+class AttachActiveDocument(Args):
+    convert_to_mm: bool = True
+
+
+class AttachOpenDocument(Args):
+    document_index: int | None = Field(default=None, ge=1, le=10000)
+    name_or_path: str | None = Field(default=None, min_length=1, max_length=1024)
+    convert_to_mm: bool = True
+
+    @model_validator(mode="after")
+    def _check_target(self):
+        if (self.document_index is None) == (self.name_or_path is None):
+            raise ValueError("Provide exactly one of document_index or name_or_path.")
+        return self
+
+
+class DetachDocument(Args):
+    doc_id: Key
+
+
+class SaveAttachedDocument(Target):
+    destination_path: str | None = Field(default=None, min_length=1, max_length=1024)
+    overwrite: bool = False
+
+
+PRO_MODELS = {
+    "compare_images": CompareImages,
+    "design_guide": DesignGuide,
+    "attach_active_document": AttachActiveDocument,
+    "attach_open_document": AttachOpenDocument,
+    "detach_document": DetachDocument,
+    "save_attached_document": SaveAttachedDocument,
+}
 ADVANCED.update(CDR_EDIT_MODELS)
 ADVANCED.update(CURVE_MODELS)
 ADVANCED.update(GEOMETRY_MODELS)
 ADVANCED.update(TEXT_MODELS)
 ADVANCED.update(COLOR_EFFECT_MODELS)
 ADVANCED.update(DIAGNOSTIC_MODELS)
+ADVANCED.update(PRO_MODELS)
 MODELS.update(ADVANCED)
 READ = {"health", "list_documents", "inspect_document", "list_shapes", "inspect_owned_shape"}
 READ.update({"document_tree", "list_assets", "list_fonts", "inspect_nodes", "preflight_document"})
 
 
 READ.update(DIAGNOSTIC_MODELS)
+READ.update({"compare_images", "design_guide"})
 
 
 def validate(op, args, write):

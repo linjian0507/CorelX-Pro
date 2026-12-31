@@ -25,6 +25,12 @@ DESCRIPTIONS = {
     "save_as": "Publish a new CDR copy, reopen it to check pages, object nesting and geometry, and return a session template asset ID.",
     "export_preview": "Publish a new PNG preview at the requested DPI.",
     "export_pdf": "Publish one test page using the synthetic-proof PDF settings.",
+    "compare_images": "Compare two aligned local PNG/JPEG images via Pillow (no CorelDRAW COM needed) and return error metrics plus a false-color diff heatmap PNG.",
+    "design_guide": "Return built-in CorelX-Pro workflow guidance by topic (overview, typography, batch, attach, proof, v20_notes).",
+    "attach_active_document": "Attach the currently active open CorelDRAW document for live revision-guarded editing. User documents are never closed on exit.",
+    "attach_open_document": "Attach an open CorelDRAW document by document_index or name_or_path for live revision-guarded editing. User documents are never closed on exit.",
+    "detach_document": "Release a document handle from this session and restore its original unit without closing the CorelDRAW document.",
+    "save_attached_document": "Save an attached CorelDRAW document in place or to a new .cdr destination_path (set overwrite=true to replace).",
 }
 DESCRIPTIONS.update(ADVANCED_DESCRIPTIONS)
 

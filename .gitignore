@@ -2,6 +2,8 @@
 .uv-cache/
 __pycache__/
 test-output/
+test-*/
+scripts/test_v20*.py
 *.pyc
 
 # Workstation material and unpublished artwork
